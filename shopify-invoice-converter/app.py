@@ -11,13 +11,14 @@ import streamlit as st
 
 from converter.analysis import AUTO, METHOD_TEMPLATE, Analysis, analyze
 from converter.config import (
-    CONFIG_DIR, LOGO_DIR, config_health, get_store, load_formats, load_json, set_store, template_columns,
+    CONFIG_DIR, LOGO_DIR, config_health, get_store, load_formats, load_json, save_json, set_store, template_columns,
 )
 from converter.config_ui import render_business_config
 from converter.debug_ui import render_debug, render_supplier_section
 from converter.template_wizard_ui import WizardPdf, render_wizard, start_wizard
 from converter.diagnostics import secrets_toml_problem
 from converter.diagnostics_ui import render_diagnostics
+from converter.formats import archive_version, supplier_versions, version_caption
 from converter.logs import setup_logging
 from converter.logos import logo_thumbnail, model_cards, resolve_logo, symbol_image
 from converter.model_check import ModelCheck, check_model
@@ -26,7 +27,7 @@ from converter.normalizer import normalize_item
 from converter.preview_edit import DISABLED_COLUMNS, SELECT_COLUMNS, dropdown_options, from_editable, to_editable
 from converter.shopify_builder import build_dataframe
 from converter.sizes import DOC_SIZES, SIZE_SYSTEMS, chart_names, charts_from_doc
-from converter.storage import LocalJsonStore, StorageError, build_store
+from converter.storage import DOC_FORMATS, LocalJsonStore, StorageError, build_store
 
 SIZES_FROM_FORMAT = "Selon le format fournisseur"
 SIZES_FR = "FR / EU (aucune conversion)"
@@ -83,9 +84,10 @@ def _init_store():
 
 
 @st.cache_data(show_spinner=False)
-def _analyze(file_bytes: bytes, choice: str, profiles: dict[str, list[str]], templates: dict[str, dict]) -> Analysis:
+def _analyze(file_bytes: bytes, choice: str, profiles: dict[str, list[str]], templates: dict[str, dict],
+             versions: tuple[str, ...] = ()) -> Analysis:
     """Analyse complète du PDF (toutes méthodes + traces pour le mode debug), mise en cache par contenu."""
-    return analyze(file_bytes, choice, profiles, templates)
+    return analyze(file_bytes, choice, profiles, templates, versions)
 
 
 def _size_settings(chosen, key: str) -> tuple[str, str]:
@@ -147,6 +149,7 @@ for _key, _default in {"opt_debug": False, "opt_fallback_price": False, "opt_coe
 # l'assistant, reprise par l'écran d'analyse (« Utiliser ce modèle maintenant avec cette facture »)
 WIZARD = "__assistant__"
 ss.setdefault("model", None)
+ss.setdefault("model_version", "")  # version imposée du modèle (clé) ; vide = automatique (celle qui lit le mieux)
 ss.setdefault("preloaded_pdf", None)
 
 store, store_error = _init_store()
@@ -305,11 +308,27 @@ if store_error:
 
 # ----------------------------- Accueil : choix du modèle -----------------------------
 def _pick_model(name: str) -> None:
-    ss.model = name
+    """Ouvre un modèle : un fournisseur (version automatique), ou une version précise (« Carhartt WIP · v1 »)."""
+    supplier = templates.get(name, {}).get("supplier", name)
+    ss.model, ss.model_version = supplier, "" if name == supplier else name
+
+
+def _pick_version(key: str) -> None:
+    ss.model_version = key
+
+
+def _archive_version(name: str, version: int) -> None:
+    """« Archiver cette version » : masquée de l'accueil et de la détection, jamais supprimée (Paramètres pour la rétablir)."""
+    try:
+        save_json(DOC_FORMATS, archive_version(load_json(DOC_FORMATS), name, version))
+        log.info("Version %d du modèle « %s » archivée", version, name)
+        ss.model_version = ""
+    except (OSError, ValueError, StorageError) as exc:
+        ss.archive_error = f"Archivage impossible : {exc}"
 
 
 def _back_home() -> None:
-    ss.model, ss.preloaded_pdf = None, None  # le PDF déposé est oublié avec l'écran d'analyse
+    ss.model, ss.preloaded_pdf, ss.model_version = None, None, ""  # le PDF déposé est oublié avec l'écran d'analyse
     ss.pop("wiz", None)
 
 
@@ -326,8 +345,8 @@ def _edit_model(name: str, pdf_name: str, data: bytes) -> None:
 
 
 def _use_model(name: str, pdf: WizardPdf | None) -> None:
-    """Depuis l'assistant : ouvre le modèle, avec la facture de l'assistant déjà déposée."""
-    ss.model, ss.preloaded_pdf = name, pdf
+    """Depuis l'assistant : ouvre le modèle (version automatique), avec la facture de l'assistant déjà déposée."""
+    ss.model, ss.preloaded_pdf, ss.model_version = templates.get(name, {}).get("supplier", name), pdf, ""
     ss.pop("wiz", None)
 
 
@@ -341,7 +360,8 @@ def render_home(cards) -> None:
     entries = [
         (_symbol_image("+"), "➕ Créer un nouveau modèle", _start_wizard, None),
         (_symbol_image("AUTO"), AUTO, _pick_model, AUTO),
-        *((_logo_image(c.name, c.logo), c.name, _pick_model, c.name) for c in cards),
+        *((_logo_image(c.name, c.logo), c.name + (f" ({c.versions} versions)" if c.versions > 1 else ""), _pick_model, c.name)
+          for c in cards),
     ]
     for start in range(0, len(entries), GRID_COLUMNS):
         cols = st.columns(GRID_COLUMNS)  # cases vides en fin de ligne : largeur des cartes constante
@@ -358,6 +378,31 @@ def render_model_header(choice: str, cards) -> None:
     c_logo.image(_logo_image(card.name, card.logo) if card else _symbol_image("AUTO"), width="stretch")
     c_name.subheader(f"Modèle : {choice}")
     c_back.button("← Changer de modèle", width="stretch", on_click=_back_home, key="back-home")
+    versions = supplier_versions(templates).get(choice, [])
+    if len(versions) > 1:
+        render_versions(choice, versions)
+
+
+def render_versions(choice: str, versions: list[str]) -> None:
+    """Choix de la version du modèle (automatique par défaut) et archivage d'une version."""
+    if ss.model_version not in versions:
+        ss.model_version = ""
+    options = ["", *versions]
+    labels = {"": "Automatique : la version qui lit le mieux la facture",
+              **{k: version_caption(templates[k], current=k == choice) for k in versions}}
+    c_pick, c_manage = st.columns([3, 2], vertical_alignment="bottom")
+    pick = c_pick.selectbox("Version du modèle", options, index=options.index(ss.model_version), format_func=labels.get,
+                            help="Un fournisseur qui change la présentation de ses factures a plusieurs versions de son modèle : "
+                                 "les anciennes restent utilisables pour ses anciennes factures.")
+    ss.model_version = pick
+    with c_manage.popover("🗂️ Archiver une version", width="stretch"):
+        st.caption("Une version archivée n'est plus proposée ni utilisée par la détection. Elle n'est pas supprimée : "
+                   "pour la rétablir, Paramètres ⚙️ → Configuration application → Modèles de facture, colonne « Archivée ».")
+        for k in versions:
+            st.button(f"Archiver {labels[k]}", key=f"archive-{k}", on_click=_archive_version,
+                      args=(templates[k]["supplier"], templates[k]["version"]))
+    if ss.get("archive_error"):
+        st.error(ss.pop("archive_error"))
 
 
 def render_model_check(check: ModelCheck) -> None:
@@ -365,9 +410,13 @@ def render_model_check(check: ModelCheck) -> None:
     getattr(st, check.level)(check.message)
     if check.suggestion:
         c_switch, c_info = st.columns([2, 3], vertical_alignment="center")
-        c_switch.button(
-            f"🔁 Basculer sur le modèle « {check.suggestion} »", on_click=_pick_model, args=(check.suggestion,), key="switch-model",
-        )
+        target = templates.get(check.suggestion, {})
+        if target.get("supplier") == ss.model:  # autre version du même modèle
+            c_switch.button(f"🔁 Utiliser la version v{target.get('version', 1)}", on_click=_pick_version,
+                            args=(check.suggestion,), key="switch-model")
+        else:
+            c_switch.button(f"🔁 Basculer sur le modèle « {check.suggestion} »", on_click=_pick_model,
+                            args=(check.suggestion,), key="switch-model")
         c_info.caption("Ou continuez avec votre choix : cette alerte ne bloque rien.")
 
 
@@ -392,9 +441,14 @@ def render_convert(choice: str) -> None:
         st.info("👆 Déposez un PDF pour commencer. Le fichier reste sur cette session et n'est pas conservé.")
         return
 
+    versions = supplier_versions(templates).get(choice, [])
+    forced = ss.model_version if ss.model_version in versions else ""
     try:
         with st.spinner("Analyse du PDF…"):
-            analysis = _analyze(pdf.getvalue(), choice, profiles, templates)
+            if forced:  # version imposée
+                analysis = _analyze(pdf.getvalue(), forced, profiles, templates)
+            else:  # version automatique : la meilleure lecture parmi les versions du modèle
+                analysis = _analyze(pdf.getvalue(), choice, profiles, templates, tuple(versions) if len(versions) > 1 else ())
     except Exception as exc:  # noqa: BLE001 - dernier filet de sécurité UI
         log.error("Erreur inattendue pendant l'analyse de %s : %s", pdf.name, exc, exc_info=True)
         st.error(f"Erreur inattendue pendant l'analyse : {exc}")
@@ -402,11 +456,20 @@ def render_convert(choice: str) -> None:
 
     if analysis.error:
         st.error(analysis.error)
+    used = analysis.chosen.name if analysis.chosen and analysis.chosen.name in versions else (forced or choice)
+    if len(versions) > 1 and not analysis.error:
+        st.caption(f"📑 Facture lue avec la version **{version_caption(templates[used], current=used == choice)}** du modèle"
+                   + (" (choisie automatiquement)." if not forced else "."))
+    read_with = analysis.chosen.name if analysis.chosen else used  # en détection automatique aussi
+    forced_checks = (templates.get(read_with) or {}).get("forced_checks") or []
+    if forced_checks and not analysis.error:  # modèle enregistré en forçant un contrôle : rappelé à chaque usage
+        st.warning("⚠️ Ce modèle a été enregistré en **forçant** des contrôles de l'assistant. Vérifiez ces points sur "
+                   "cette facture :\n\n" + "\n".join(f"- {f}" for f in forced_checks))
     if choice != AUTO:  # contrôle de sécurité : même analyse, détection automatique comprise
-        render_model_check(check_model(choice, templates, analysis))
-    if choice in templates:
+        render_model_check(check_model(used, templates, analysis))
+    if used in templates:
         st.button("✏️ Modifier ce modèle avec cette facture", key="edit-model", on_click=_edit_model,
-                  args=(choice, pdf.name, pdf.getvalue()),
+                  args=(used, pdf.name, pdf.getvalue()),
                   help="Ouvre l'assistant : colonnes, n° de TVA, tailles… avec les contrôles avant enregistrement.")
     if debug:
         # bandeau « modèle utilisé » : réservé au mode debug (création et modification : l'assistant)

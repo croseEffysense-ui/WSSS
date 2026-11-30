@@ -32,7 +32,8 @@ def pages_to_json(pages: list[list[Line]]) -> dict:
     return {
         "version": FORMAT_VERSION,
         "pages": [
-            [[{"text": w.text, "x0": w.x0, "x1": w.x1, "top": w.top, "bottom": w.bottom} for w in line.words] for line in lines]
+            [[{"text": w.text, "x0": w.x0, "x1": w.x1, "top": w.top, "bottom": w.bottom, **({"bold": True} if w.bold else {})}
+              for w in line.words] for line in lines]
             for lines in pages
         ],
     }
@@ -41,7 +42,8 @@ def pages_to_json(pages: list[list[Line]]) -> dict:
 def pages_from_json(data: dict) -> list[list[Line]]:
     """Structure JSON -> pages de mots positionnés (lignes conservées telles quelles)."""
     return [
-        [Line(n, [Word(w["text"], w["x0"], w["x1"], w["top"], w["bottom"]) for w in words]) for words in lines]
+        [Line(n, [Word(w["text"], w["x0"], w["x1"], w["top"], w["bottom"], bool(w.get("bold"))) for w in words])
+         for words in lines]
         for n, lines in enumerate(data.get("pages", []), start=1)
     ]
 
@@ -85,7 +87,7 @@ def anonymize_pages(pages: list[list[Line]], header_keys: set[tuple[int, float]]
         page: list[Line] = []
         for line in lines:
             keep_line = (line.page, round(line.top, 1)) in header_keys
-            words = [Word(w.text if keep_line or _keep(w.text) else scramble(w.text), w.x0, w.x1, w.top, w.bottom)
+            words = [Word(w.text if keep_line or _keep(w.text) else scramble(w.text), w.x0, w.x1, w.top, w.bottom, w.bold)
                      for w in line.words]
             page.append(Line(line.page, words))
         out.append(page)

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
+from datetime import date
 from typing import Callable, Optional
 
 import pandas as pd
@@ -18,14 +19,20 @@ import streamlit as st
 from .analysis import AUTO, METHOD_TEMPLATE, Analysis, analyze
 from .config import load_formats, load_json, own_identifiers, save_json
 from .diagnostic_bundle import build_bundle
-from .formats import normalize_label, upsert_template, validate_table
+from .formats import entry_version, next_version, normalize_label, upsert_template, validate_table, version_caption
 from .identifiers import KIND_DOMAIN, KIND_SIREN, find_identifiers
 from .models import items_to_df
 from .page_image import ColumnBox, render_page
-from .quality import STATUS_BLOCKING, QualityReport, fees, quality_report
-from .sizes import DOC_SIZES, SIZE_SYSTEMS, chart_names
+from .quality import (
+    ACTION_FORCE, ACTION_HEADER, ACTION_NAME, ACTION_NOT_ARTICLE, ACTION_SUPPLIER, ACTION_TABLE, ACTION_TOTAL, ACTION_UNITS,
+    MIN_JUSTIFICATION, PRINTED_DATA_WARNINGS, STATUS_BLOCKING, QualityReport, fees, forced_entry, not_article_label,
+    orphan_lines, quality_report,
+)
+from .sizes import (
+    DOC_SIZES, SIZE_PATTERNS, SIZE_SYSTEMS, chart_names, charts_from_doc, preview_sizes, size_pattern_label, suggest_size_pattern,
+)
 from .storage import DOC_FORMATS, StorageError
-from .table_parser import mapping_targets
+from .table_parser import ROLE_ITEM, mapping_targets
 from .template_builder import (
     ColumnInfo, Evaluation, Proposal, columns_for_header, evaluate, evaluate_pdf, header_box, item_tops, propose_template,
 )
@@ -50,8 +57,10 @@ _LABEL_TO_FIELD = {v: k for k, v in FIELD_CHOICES.items()}
 MULTI_OK = ("description", "sku")  # champs qui peuvent réunir plusieurs colonnes (« Produit + Couleur »)
 NO_VAT, OTHER_VAT = "Pas de n° de TVA sur ses factures", "Autre (saisir)"
 NO_TOTAL = "Aucun total HT sur cette facture"
+OTHER_TOTAL = "Autre montant (saisir)"
 FR_SIZES = "FR / EU (aucune conversion)"
 NONE = "—"
+SAVE_NEW, SAVE_FIX = "new", "fix"  # fournisseur déjà enregistré : nouvelle version, ou correction de la version modifiée
 
 
 @dataclass(frozen=True)
@@ -126,16 +135,25 @@ def _mapping(w: dict, proposal: Proposal) -> tuple[dict[str, str], list[str]]:
     return mapping, errors
 
 
-READING_OPTIONS = ("page_break_labels", "ignore_lines", "size_layout", "sku_prefix", "decimal", "item_layout")
+READING_OPTIONS = ("page_break_labels", "ignore_lines", "size_layout", "sku_prefix", "decimal", "item_layout", "size_pattern")
 
 
 def _options(w: dict, proposal: Proposal, templates: dict) -> dict:
     """Options de lecture : celles du modèle modifié, sinon celles proposées (report de page, lignes ignorées),
-    tant que l'en-tête proposé est gardé."""
+    tant que l'en-tête proposé est gardé ; puis les choix faits dans l'assistant : motif de taille (écran 4) et lignes
+    marquées « pas un article » (écran 5)."""
     if w.get("columns"):
-        return {}
-    source = templates.get(w.get("edit", ""), {}) if w.get("edit") else proposal.options
-    return {k: v for k, v in source.items() if k in READING_OPTIONS}
+        options: dict = {}
+    else:
+        source = templates.get(w.get("edit", ""), {}) if w.get("edit") else proposal.options
+        options = {k: v for k, v in source.items() if k in READING_OPTIONS}
+    if "size_pattern" in w:
+        options.pop("size_pattern", None)
+        if w["size_pattern"]:
+            options["size_pattern"] = w["size_pattern"]
+    if w.get("not_articles"):
+        options["ignore_lines"] = list(dict.fromkeys([*options.get("ignore_lines", []), *w["not_articles"]]))
+    return options
 
 
 def _init_edit(w: dict, proposal: Proposal, templates: dict) -> None:
@@ -145,6 +163,33 @@ def _init_edit(w: dict, proposal: Proposal, templates: dict) -> None:
         return
     targets = {normalize_label(t): f for f, label in template["table"].items() for t in mapping_targets(f, label)}
     w["fields"] = {c.label: targets.get(normalize_label(c.label), c.field or "") for c in proposal.columns}
+
+
+def _supplier(key: str, templates: dict) -> str:
+    """Nom du fournisseur d'un modèle (« Carhartt WIP · v1 » -> « Carhartt WIP »)."""
+    return str((templates.get(key) or {}).get("supplier", key))
+
+
+def _existing(w: dict, templates: dict) -> Optional[str]:
+    """Clé de la version actuelle du fournisseur déjà enregistré sous le nom saisi ; None pour un nouveau fournisseur."""
+    name = str(w.get("name", "")).strip().lower()
+    return next((k for k, t in templates.items() if name and str(t.get("supplier", k)).lower() == name and k == t.get("supplier", k)), None)
+
+
+def _base(w: dict, templates: dict) -> dict:
+    """Modèle de départ des réglages pré-remplis : la version modifiée, sinon la version actuelle du fournisseur de même nom."""
+    if w.get("edit") in templates:
+        return templates[w["edit"]]
+    return templates.get(_existing(w, templates) or "", {})
+
+
+def _target_version(w: dict, templates: dict) -> int:
+    """Version corrigée par « Corriger » : celle ouverte dans l'assistant si c'est le même fournisseur, sinon l'actuelle."""
+    existing = _existing(w, templates)
+    edit = w.get("edit", "")
+    if edit in templates and _supplier(edit, templates) == _supplier(existing or "", templates):
+        return int(templates[edit].get("version", 1))
+    return int(templates.get(existing or "", {}).get("version", 1))
 
 
 def _match(w: dict, proposal: Proposal) -> str:
@@ -161,7 +206,8 @@ def _step_pdf(w: dict, profiles: dict, templates: dict, on_use: Callable[[str, O
     up = st.file_uploader("Facture exemple (PDF)", type=["pdf"], key="wiz-upload")
     if up is not None:
         w["pdf"] = WizardPdf(up.name, up.getvalue())
-        for key in ("fields", "columns", "vat", "vat_other", "name", "total", "sizes", "chart", "replace", "extra"):
+        for key in ("fields", "columns", "vat", "vat_other", "name", "total", "sizes", "chart", "mode", "version_label", "extra",
+                    "size_pattern", "not_articles", "units_fix", "total_fix", "force"):
             w.pop(key, None)
     pdf: Optional[WizardPdf] = w.get("pdf")
     if pdf is None:
@@ -173,10 +219,10 @@ def _step_pdf(w: dict, profiles: dict, templates: dict, on_use: Callable[[str, O
     known = [c.name for c in a.candidates if c.method == METHOD_TEMPLATE and c.supplier_match]
     if known and not w.get("edit"):
         name = known[0]
-        st.warning(f"Cette facture vient de **{name}**, qui a déjà un modèle.")
+        st.warning(f"Cette facture vient de **{_supplier(name, templates)}**, qui a déjà un modèle.")
         c1, c2, c3 = st.columns(3)
         c1.button("Utiliser ce modèle", type="primary", width="stretch", on_click=on_use, args=(name, pdf))
-        if c2.button("Le modifier", width="stretch"):
+        if c2.button("Le modifier (nouvelle version ou correction)", width="stretch"):
             start_wizard(name, pdf)
             st.rerun()
         if c3.button("Créer quand même un nouveau modèle", width="stretch"):
@@ -188,7 +234,7 @@ def _step_pdf(w: dict, profiles: dict, templates: dict, on_use: Callable[[str, O
 
 def _step_supplier(w: dict, proposal: Proposal, a: Analysis, templates: dict) -> None:
     edit = w.get("edit", "")
-    default_name = edit or proposal.supplier_name
+    default_name = _supplier(edit, templates) if edit else proposal.supplier_name
     w["name"] = st.text_input("Nom du fournisseur", value=w.get("name", default_name), placeholder="ex. Adidas",
                               help="Le nom affiché sur la carte de l'accueil.")
     own = own_identifiers()
@@ -214,7 +260,7 @@ def _step_supplier(w: dict, proposal: Proposal, a: Analysis, templates: dict) ->
     if w["vat"] == NO_VAT:
         st.warning("Sans ce n°, l'application ne pourra pas vérifier qu'un PDF vient bien de ce fournisseur.")
     for i in ours:
-        st.caption(f"⊘ {i.value} : c'est le nôtre (Wall Street Skateshop), il n'est pas proposé.")
+        st.caption(f"⊘ {i.value} : numéro de TVA Wall Street retrouvé (ce n'est pas celui du fournisseur), il n'est pas proposé.")
     st.caption("🖼️ Logo : envoyez l'image à l'administrateur pour qu'il l'ajoute. En attendant, la carte affiche les initiales.")
 
 
@@ -263,10 +309,22 @@ def _has_sizes(ev: Evaluation) -> bool:
     return any(i.size for i in ev.items)
 
 
-def _step_sizes(w: dict, ev: Evaluation, templates: dict) -> None:
-    template = templates.get(w.get("edit", ""), {})
+def _step_sizes(w: dict, ev: Evaluation, templates: dict, raw_descriptions: list[str]) -> None:
+    """`raw_descriptions` : désignations lues SANS motif de taille (pour proposer un motif et montrer l'aperçu)."""
+    template = _base(w, templates)
+    suggested = suggest_size_pattern(raw_descriptions)
+    keys = ["", *SIZE_PATTERNS]
+    default = w.get("size_pattern", template.get("size_pattern", suggested))
+    w["size_pattern"] = st.radio(
+        "La taille est-elle écrite dans le nom du produit ?", keys, index=keys.index(default) if default in keys else 0,
+        format_func=lambda k: ("Non" if not k else size_pattern_label(k)) + (" — proposé" if k and k == suggested else ""),
+        key="wiz-size-pattern",
+        help="La taille trouvée est retirée du nom du produit et convertie avec le tableau choisi ci-dessous. "
+             "Rien n'est deviné : si un nom contient 2 tailles, la ligne est signalée.",
+    )
     if not _has_sizes(ev):
-        st.info("Aucune taille n'a été trouvée sur cette facture : rien à régler ici.")
+        st.info("Aucune taille n'a été trouvée sur cette facture." + ("" if w["size_pattern"] else " Si la taille est écrite dans "
+                "le nom du produit (ex. « M07 »), choisissez ci-dessus comment elle est écrite."))
     else:
         examples = list(dict.fromkeys(i.size for i in ev.items if i.size))[:8]
         st.markdown(f"Tailles lues sur la facture : **{', '.join(examples)}**")
@@ -280,6 +338,12 @@ def _step_sizes(w: dict, ev: Evaluation, templates: dict) -> None:
         index=charts.index(default) if default in charts else 0, disabled=w["sizes"] == FR_SIZES,
         help="Ex. « Chaussures » pour un fournisseur de chaussures.",
     )
+    if w["size_pattern"]:
+        system = "" if w["sizes"] == FR_SIZES else w["sizes"]
+        chart = "" if w["chart"] == NONE else w["chart"]
+        st.markdown("**Aperçu** (quelques lignes de la facture) :")
+        st.dataframe(pd.DataFrame(preview_sizes(raw_descriptions, w["size_pattern"], system, chart,
+                                                charts_from_doc(load_json(DOC_SIZES)))), hide_index=True, width="stretch")
 
 
 def _total_label(t) -> str:
@@ -289,7 +353,7 @@ def _total_label(t) -> str:
 def _total_choice(w: dict, proposal: Proposal, ev: Evaluation, templates: dict) -> tuple[Optional[float], str]:
     """Total HT choisi (valeur, libellé) : choix de l'utilisateur, sinon celui du modèle modifié, sinon celui qui
     correspond aux lignes lues."""
-    labels = [_total_label(t) for t in proposal.totals] + [NO_TOTAL]
+    labels = [_total_label(t) for t in proposal.totals] + [OTHER_TOTAL, NO_TOTAL]
     known = templates.get(w.get("edit", ""), {}).get("total_label", "")
     from_model = next((t for t in reversed(proposal.totals) if known and normalize_label(t.label) == normalize_label(known)), None)
     best = from_model or ev.total
@@ -300,21 +364,102 @@ def _total_choice(w: dict, proposal: Proposal, ev: Evaluation, templates: dict) 
     w["total"] = choice
     if choice == NO_TOTAL:
         return None, ""
+    if choice == OTHER_TOTAL:  # total imprimé mal lu ou absent de la liste : saisi à la main (tracé dans les notes)
+        w["total_fix"] = st.number_input("Total HT imprimé sur la facture (€)", min_value=0.0, step=0.01, format="%.2f",
+                                         value=float(w.get("total_fix") or 0.0), key="wiz-total-fix")
+        return w["total_fix"], ""
+    w.pop("total_fix", None)
     t = proposal.totals[labels.index(choice)]
     return t.value, t.label
 
 
 def _report(w: dict, proposal: Proposal, ev: Evaluation, templates: dict, printed: Optional[float]) -> QualityReport:
     name = str(w.get("name", "")).strip()
-    replacing = bool(w.get("edit")) and name.lower() == w["edit"].lower() or bool(w.get("replace"))
+    # même fournisseur : modifié depuis l'accueil, ou mode d'enregistrement choisi à l'écran 6 (nouvelle version / correction)
+    same = bool(w.get("edit")) and name.lower() == _supplier(w["edit"], templates).lower()
+    replacing = _existing(w, templates) is not None and (same or bool(w.get("mode")))
     return quality_report(ev.analysis, printed_total=printed, match=_match(w, proposal), name=name,
-                          own=own_identifiers(), templates=templates, replacing=replacing)
+                          own=own_identifiers(), templates=templates, replacing=replacing, declared_units=w.get("units_fix"))
 
 
 def _show_report(report: QualityReport) -> None:
     for c in report.checks:
         text = f"{c.icon} **{c.label}** — {c.detail}" if c.detail else f"{c.icon} **{c.label}**"
         (st.error if c.status == STATUS_BLOCKING else st.markdown)(text)
+
+
+def _mark_not_article(w: dict, label: str) -> None:
+    w.setdefault("not_articles", [])
+    if label not in w["not_articles"]:
+        w["not_articles"].append(label)
+
+
+def _unmark_not_article(w: dict, label: str) -> None:
+    w["not_articles"] = [x for x in w.get("not_articles", []) if x != label]
+
+
+def _set_units_fix(w: dict, value: Optional[int]) -> None:
+    if value is None:
+        w.pop("units_fix", None)
+    else:
+        w["units_fix"] = int(value)
+
+
+def _apply_units_fix(w: dict) -> None:
+    _set_units_fix(w, st.session_state.get("wiz-units-fix"))
+
+
+def _not_article_candidates(check_key: str, ev: Evaluation) -> list[tuple[str, str]]:
+    """(texte montré, texte ajouté aux lignes ignorées) des lignes que l'utilisateur peut écarter pour ce contrôle."""
+    trace = ev.analysis.table_trace
+    articles = [lt.text for lt in (trace.lines if trace else []) if lt.role == ROLE_ITEM]
+    if check_key == "orphans":
+        return [(f"p{lt.page} « {lt.text[:80]} »", not_article_label(lt.text, articles)) for lt in orphan_lines(ev.analysis)][:8]
+    suspects = [i for i in ev.items if any(not x.startswith(PRINTED_DATA_WARNINGS) for x in i.warnings)]
+    return [(f"{i.sku} · {i.description[:50]} · Qté {i.qty} — {i.warnings[0]}", i.sku) for i in suspects if i.sku][:8]
+
+
+def _resolve(w: dict, report: QualityReport, ev: Evaluation) -> None:
+    """Aucune impasse : sous chaque contrôle bloquant, ce que l'utilisateur peut faire pour le lever."""
+    marked = w.get("not_articles", [])
+    if marked:
+        st.markdown("**Lignes marquées « pas un article »** (ajoutées aux lignes ignorées du modèle) :")
+        for n, label in enumerate(marked):
+            c1, c2 = st.columns([5, 1])
+            c1.caption(f"⊘ « {label} »")
+            c2.button("Annuler", key=f"wiz-unmark-{n}", on_click=_unmark_not_article, args=(w, label))
+    if w.get("units_fix") is not None:
+        st.caption(f"✍️ Total d'unités annoncé corrigé à la main : {w['units_fix']}.")
+        st.button("Annuler la correction des unités", key="wiz-units-unfix", on_click=_set_units_fix, args=(w, None))
+    if not report.blocking:
+        return
+    st.markdown("**🛠️ Pour débloquer l'enregistrement :**")
+    for c in report.blocking:
+        with st.container(border=True):
+            st.markdown(f"⛔ **{c.label}** — {c.detail}")
+            acts = c.actions
+            if ACTION_NOT_ARTICLE in acts:
+                for n, (shown, label) in enumerate(_not_article_candidates(c.key, ev)):
+                    c1, c2 = st.columns([5, 2])
+                    c1.caption(shown)
+                    c2.button("Ce n'est pas un article", key=f"wiz-na-{c.key}-{n}", on_click=_mark_not_article, args=(w, label))
+            if ACTION_UNITS in acts:
+                read = ev.analysis.declared_units
+                c1, c2 = st.columns([3, 2])
+                c1.number_input(f"Le total d'unités lu ({read if read is not None else 'aucun'}) est faux ? "
+                                "Total d'unités imprimé sur la facture :", min_value=0, step=1,
+                                value=int(w.get("units_fix") or read or 0), key="wiz-units-fix")
+                c2.button("Utiliser ce total", key="wiz-units-apply", on_click=_apply_units_fix, args=(w,))
+            if ACTION_TOTAL in acts:
+                st.caption(f"Choisissez ci-dessus le bon total HT, ou « {OTHER_TOTAL} » s'il a été mal lu.")
+            if ACTION_TABLE in acts or ACTION_HEADER in acts:
+                st.button("Revoir les colonnes et l'en-tête (écran 3)", key=f"wiz-goto3-{c.key}", on_click=_go, args=(3,))
+            if ACTION_SUPPLIER in acts:
+                st.button("Revoir le n° de TVA (écran 2)", key=f"wiz-goto2-{c.key}", on_click=_go, args=(2,))
+            if ACTION_NAME in acts:
+                st.caption("Changez le nom (écran 2), ou choisissez « nouvelle version » ou « correction » à l'écran 6.")
+            if ACTION_FORCE in acts:
+                st.caption("En dernier recours : enregistrement forcé à l'écran 6, avec une justification écrite et tracée.")
 
 
 def _step_check(w: dict, proposal: Proposal, ev: Evaluation, templates: dict, mapping: dict, options: dict) -> QualityReport:
@@ -329,6 +474,7 @@ def _step_check(w: dict, proposal: Proposal, ev: Evaluation, templates: dict, ma
     pages = {lt.page for lt in (ev.analysis.table_trace.lines if ev.analysis.table_trace else []) if lt.role == "article"}
     m4.metric("Pages lues", f"{len(pages)} / {len(ev.analysis.pages)}")
     _show_report(report)
+    _resolve(w, report, ev)
     for f in fees(ev.analysis):
         st.caption(f"Ligne de frais exclue du CSV (mais comptée dans le total) : {f.label} — {f.amount:.2f} €")
     with st.expander(f"Voir les {len(items)} article(s) lus"):
@@ -353,11 +499,28 @@ def _step_save(w: dict, proposal: Proposal, ev: Evaluation, templates: dict, map
                options: dict) -> QualityReport:
     name = str(w.get("name", "")).strip()
     edit = w.get("edit", "")
-    template = templates.get(edit, {})
-    exists = name.lower() in {n.lower() for n in templates} and name.lower() != edit.lower()
-    if exists:
-        existing = next(n for n in templates if n.lower() == name.lower())
-        w["replace"] = st.checkbox(f"Remplacer le modèle « {existing} » existant (son logo est conservé)", value=bool(w.get("replace")))
+    template = _base(w, templates)
+    existing = _existing(w, templates)
+    doc_now = load_json(DOC_FORMATS)
+    if existing:  # fournisseur déjà enregistré : nouvelle version (par défaut quand on modifie) ou correction
+        fix = _target_version(w, templates)
+        modes = {SAVE_NEW: f"Nouvelle version v{next_version(doc_now, existing)} : la version actuelle "
+                           f"v{templates[existing].get('version', 1)} reste utilisable pour les anciennes factures",
+                 SAVE_FIX: f"Corriger la version v{fix} (elle est remplacée ; à choisir pour une erreur de lecture, "
+                           "pas pour une nouvelle présentation des factures)"}
+        current = w.get("mode") if w.get("mode") in modes else (SAVE_NEW if edit else None)
+        w["mode"] = st.radio(f"« {existing} » a déjà un modèle. Comment enregistrer ?", list(modes), format_func=modes.get,
+                             index=list(modes).index(current) if current else None, key="wiz-mode")
+        if w["mode"] == SAVE_NEW:
+            w["version_label"] = st.text_input("Libellé de la nouvelle version (facultatif)", value=w.get("version_label", ""),
+                                               placeholder="ex. factures depuis mars 2026", key="wiz-version-label")
+        others = [k for k, t in templates.items() if t.get("supplier") == existing]
+        st.caption("Versions enregistrées : " + " · ".join(version_caption(templates[k], current=k == existing) for k in others)
+                   + ". Le logo est commun à toutes les versions.")
+    else:
+        w.pop("mode", None)
+        if edit:
+            st.info(f"Nouveau nom : un nouveau modèle « {name} » sera créé ; le modèle « {_supplier(edit, templates)} » reste inchangé.")
     c_vendor, c_type = st.columns(2)
     vendor = c_vendor.text_input(
         "Marque à utiliser si la désignation n'en contient pas (seulement si le fournisseur EST la marque)",
@@ -372,34 +535,93 @@ def _step_save(w: dict, proposal: Proposal, ev: Evaluation, templates: dict, map
     report = _report(w, proposal, ev, templates, printed)
     report.checks.extend(w.get("extra_blocking", []))
     blocking = report.blocking
+    forced: list[str] = []
     if blocking:
-        st.error("Enregistrement impossible tant que ces points ne sont pas corrigés (revenez aux écrans précédents) :\n\n" +
+        st.error("Enregistrement bloqué par ces contrôles. Chacun propose une solution à l'écran 5 (« Pour débloquer ») :\n\n" +
                  "\n".join(f"- {c.label} — {c.detail}" for c in blocking))
+        forced = _force(w, report)
     else:
         st.success("Tous les contrôles bloquants sont passés." + (f" {len(report.warnings)} avertissement(s) à l'écran 5." if report.warnings else ""))
     printed_label = w.get("printed_label", ev.total.label if ev.total else "")
     saved_options = {**options, **({"total_label": printed_label} if printed_label else {}),
                      "reference": {"lines": len(ev.items), "units": sum(i.qty for i in ev.items),
                                    **({"total": ev.total.value} if ev.total else {})}}
-    if st.button("💾 Enregistrer le modèle", type="primary", disabled=bool(blocking)):
+    if forced:
+        saved_options["forced_checks"] = forced
+    if st.button("💾 Enregistrer le modèle" + (" malgré les contrôles forcés" if forced else ""), type="primary",
+                 disabled=bool(blocking) and not forced):
         try:
             doc = load_json(DOC_FORMATS)
-            if edit and edit.lower() != name.lower():  # renommé : l'ancien modèle est remplacé par le nouveau
-                doc = {**doc, "formats": [f for f in doc.get("formats", []) if str(f.get("name", "")).strip().lower() != edit.lower()]}
             sizes = "" if w.get("sizes", FR_SIZES) == FR_SIZES else w["sizes"]
             chart = "" if not sizes or w.get("chart", NONE) == NONE else w["chart"]
+            today = date.today().isoformat()
+            if existing and w.get("mode") == SAVE_FIX:  # correction : la version remplacée garde son libellé et sa date
+                name, version, label, created = existing, _target_version(w, templates), "", ""
+            elif existing:  # nouvelle version : les précédentes restent utilisables
+                name, version, label, created = existing, next_version(doc, existing), str(w.get("version_label", "")), today
+            else:  # nouveau fournisseur
+                version, label, created = None, "", today
+            notes = _notes(doc, name, version) if existing else "Créé avec l'assistant"
+            kept = [n for n in notes.split("\n") if not n.startswith(TRACE_MARKS)]
+            notes = "\n".join([*_trace_lines(w, ev, forced, today), *kept])
             save_json(DOC_FORMATS, upsert_template(
-                doc, name, mapping, _match(w, proposal), notes=template.get("notes", "") if edit else "Créé avec l'assistant",
+                doc, name, mapping, _match(w, proposal), notes=notes,
                 size_system=sizes, size_chart=chart, default_vendor=vendor, default_type="" if dtype == NONE else dtype,
-                options=saved_options,
+                options=saved_options, version=version, version_label=label, created=created,
             ))
         except (OSError, ValueError, StorageError) as exc:
             st.error(f"Enregistrement impossible : {exc}")
             return report
-        log.info("Modèle « %s » enregistré par l'assistant (%d articles lus sur la facture exemple)", name, len(ev.items))
-        w["saved"] = name
+        log.info("Modèle « %s » (version %s) enregistré par l'assistant (%d articles lus sur la facture exemple)%s",
+                 name, version or 1, len(ev.items), f" — FORCÉ : {' | '.join(forced)}" if forced else "")
+        w["saved"], w["saved_version"] = name, version or 1
         st.rerun()
     return report
+
+
+TRACE_MARKS = ("⚠️ FORCÉ", "✍️ ")  # lignes de notes propres à une version : jamais reprises par la version suivante
+
+
+def _force(w: dict, report: QualityReport) -> list[str]:
+    """Dernier recours : forçage explicite. Chaque contrôle coché, une justification écrite (MIN_JUSTIFICATION caractères
+    au moins) et un prénom ; renvoie les traces à enregistrer (vide tant que ce n'est pas complet)."""
+    if not report.can_force:
+        st.caption("Ces contrôles ne peuvent pas être forcés (n° de TVA, nom du modèle ou aucun article lu) : "
+                   "corrigez-les aux écrans précédents.")
+        return []
+    with st.expander("⚠️ Dernier recours : enregistrer malgré ces contrôles (forçage)"):
+        st.warning("Le modèle sera marqué « forcé » : la raison sera écrite dans ses notes et rappelée à chaque facture "
+                   "lue avec ce modèle. À n'utiliser que si la facture elle-même est fausse ou inhabituelle.")
+        picks = [c for c in report.blocking if st.checkbox(f"Je force « {c.label} » — {c.detail}", key=f"wiz-force-{c.key}")]
+        why = st.text_area("Pourquoi ce contrôle est-il faux sur cette facture ? (obligatoire)", key="wiz-force-why",
+                           placeholder="ex. la facture annonce 50 unités mais 2 paires ont été annulées à la main")
+        who = st.text_input("Votre prénom (obligatoire)", key="wiz-force-who")
+        if len(picks) < len(report.blocking) or len(why.strip()) < MIN_JUSTIFICATION or not who.strip():
+            st.caption(f"Pour forcer : cochez chaque contrôle, écrivez au moins {MIN_JUSTIFICATION} caractères d'explication "
+                       "et votre prénom.")
+            return []
+        today = date.today().isoformat()
+        return [forced_entry(c, why, who, today) for c in picks]
+
+
+def _trace_lines(w: dict, ev: Evaluation, forced: list[str], today: str) -> list[str]:
+    """Lignes de notes qui tracent les corrections manuelles et les forçages de cette version."""
+    out = [f"⚠️ FORCÉ le {today} : {f}" for f in forced]
+    if w.get("units_fix") is not None:
+        out.append(f"✍️ Total d'unités annoncé corrigé à la main le {today} : lu {ev.analysis.declared_units}, "
+                   f"corrigé en {w['units_fix']}")
+    if w.get("total") == OTHER_TOTAL and w.get("total_fix") is not None:
+        out.append(f"✍️ Total HT saisi à la main le {today} : {float(w['total_fix']):.2f} €")
+    if w.get("not_articles"):
+        out.append(f"✍️ Lignes marquées « pas un article » le {today} : " + " ; ".join(w["not_articles"]))
+    return out
+
+
+def _notes(doc: dict, name: str, version: int) -> str:
+    """Notes d'une version : celles de la version remplacée, sinon celles de la version actuelle du fournisseur."""
+    rows = [f for f in doc.get("formats", []) if str(f.get("name", "")).strip().lower() == name.lower() and f.get("table")]
+    same = [f for f in rows if entry_version(f) == version]
+    return str((same or rows or [{}])[-1].get("notes", "") or "")
 
 
 def _escape_hatch(w: dict, proposal: Optional[Proposal], ev: Optional[Evaluation], report: Optional[QualityReport],
@@ -444,7 +666,9 @@ def render_wizard(on_exit: Callable[[], None], on_use: Callable[[str, Optional[W
     c_back.button("← Retour à l'accueil", width="stretch", on_click=on_exit, key="wiz-exit")
 
     if w.get("saved"):
-        st.success(f"Modèle « {w['saved']} » enregistré ✅ Il apparaît maintenant sur l'accueil.")
+        version = w.get("saved_version", 1)
+        st.success(f"Modèle « {w['saved']} »" + (f", version v{version}," if version > 1 else "")
+                   + " enregistré ✅ Il apparaît sur l'accueil." + (" Les versions précédentes restent utilisables." if version > 1 else ""))
         st.button("Utiliser ce modèle maintenant avec cette facture", type="primary", on_click=on_use, args=(w["saved"], w.get("pdf")))
         return
 
@@ -463,6 +687,15 @@ def render_wizard(on_exit: Callable[[], None], on_use: Callable[[str, Optional[W
         st.error(proposal.problem)
     _init_edit(w, proposal, templates)
     mapping, errors = _mapping(w, proposal)
+    raw_descriptions: list[str] = []
+    if step >= 4:  # motif de taille : choix de l'écran 4 pris en compte dès ce passage, sinon celui du modèle ou proposé
+        raw_options = {k: v for k, v in _options(w, proposal, templates).items() if k != "size_pattern"}
+        raw = _evaluate(pdf.data, profiles, templates, _json(mapping), _json(raw_options), _match(w, proposal))
+        raw_descriptions = [i.description for i in raw.items]
+        if step == 4 and "wiz-size-pattern" in st.session_state:
+            w["size_pattern"] = st.session_state["wiz-size-pattern"]
+        elif "size_pattern" not in w:
+            w["size_pattern"] = _base(w, templates).get("size_pattern") or suggest_size_pattern(raw_descriptions)
     options = _options(w, proposal, templates)
     ev = _evaluate(pdf.data, profiles, templates, _json(mapping), _json(options), _match(w, proposal))
     report: Optional[QualityReport] = None
@@ -472,7 +705,7 @@ def render_wizard(on_exit: Callable[[], None], on_use: Callable[[str, Optional[W
     elif step == 3:
         _step_table(w, proposal, ev, pdf)
     elif step == 4:
-        _step_sizes(w, ev, templates)
+        _step_sizes(w, ev, templates, raw_descriptions)
     elif step == 5:
         report = _step_check(w, proposal, ev, templates, mapping, options)
     elif step == 6:

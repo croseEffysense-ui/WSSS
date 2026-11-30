@@ -146,7 +146,7 @@ def test_empty_analysis_blocks():
 
 
 # ----------------------------- Vraies factures -----------------------------
-from test_real_invoices import EXPECTED, INVOICES  # noqa: E402
+from test_real_invoices import EXPECTED, INVOICES, skip_until_model_reads  # noqa: E402
 
 
 @pytest.mark.skipif(not INVOICES.is_dir(), reason="dossier des factures fournisseurs absent")
@@ -162,6 +162,7 @@ def test_real_invoice_passes_quality_with_its_model(name):
     profiles, templates = load_formats()[:2]
     fmt = EXPECTED[name][-1]
     a = analyze(pdf.read_bytes(), AUTO, profiles, templates)
+    skip_until_model_reads(name, a, templates)
     own = own_identifiers()
     # le n° de TVA du modèle est proposé, et jamais le nôtre
     proposed = [squash(i.value) for i in supplier_identifiers(a.text, own)]

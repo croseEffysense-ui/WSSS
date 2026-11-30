@@ -16,7 +16,7 @@ from typing import Optional
 
 from .formats import FIELD_LABELS, TABLE_FIELDS, normalize_label, supplier_in_text
 from .models import LineItem
-from .pdf_parser import PdfExtractionError, extract_text, parse_text
+from .pdf_parser import PdfExtractionError, extract_text, extract_text_plumber, parse_text
 from .table_parser import Line, ParseOptions, TableTrace, extract_pages, pages_text, parse_pages
 
 AUTO = "🔍 Détection automatique"
@@ -130,9 +130,17 @@ class Analysis:
 
 
 def best_candidate(candidates: list[Candidate]) -> Optional[Candidate]:
-    """Lecture retenue par la détection automatique : meilleur score parmi celles qui ont trouvé des articles."""
+    """Lecture retenue par la détection automatique : meilleur score parmi celles qui ont trouvé des articles
+    (à score égal, la première : pour un fournisseur, sa version actuelle, rangée avant les anciennes)."""
     pool = [c for c in candidates if c.items]
     return max(pool, key=lambda c: c.score) if pool else None
+
+
+def best_version(candidates: list[Candidate], versions: tuple[str, ...]) -> Optional[Candidate]:
+    """Meilleure lecture parmi les versions d'un même modèle (`versions` : version actuelle d'abord) ; None si aucune
+    n'a trouvé d'article. À lecture égale, la version la plus récente."""
+    by_name = {c.name: c for c in candidates}
+    return best_candidate([by_name[v] for v in versions if v in by_name])
 
 
 def analyze(
@@ -140,8 +148,12 @@ def analyze(
     choice: str = AUTO,
     profiles: Optional[dict[str, list[str]]] = None,
     templates: Optional[dict[str, dict]] = None,
+    versions: tuple[str, ...] = (),
 ) -> Analysis:
-    """Lit le PDF avec toutes les méthodes disponibles. Ne lève pas d'exception : voir `Analysis.error`."""
+    """Lit le PDF avec toutes les méthodes disponibles. Ne lève pas d'exception : voir `Analysis.error`.
+
+    `versions` : clés des versions du modèle choisi (version actuelle d'abord) ; la lecture retenue est alors la meilleure
+    de ces versions (choix « Automatique » de la version). Vide : le modèle `choice` exactement."""
     profiles, templates = profiles or {}, templates or {}
     a = Analysis()
     try:
@@ -149,8 +161,15 @@ def analyze(
     except PdfExtractionError as exc:
         a.notes.append(f"Positions des mots indisponibles (lecture par colonnes impossible) : {exc}")
     fallback = pages_text(a.pages).strip()
+    # mots en faux gras = caractères imprimés en double et dédoublonnés par extract_pages
+    fake_bold = sum(1 for page in a.pages for line in page for w in line.words if w.bold)
     try:
-        a.text, a.text_source = extract_text(io.BytesIO(pdf_bytes)), "pypdf (mode mise en page)"
+        if fake_bold:
+            # faux gras : pypdf répète les mots imprimés 2 fois (« Total units:Total units: 5252 ») ; pdfplumber dédoublonne
+            a.text, a.text_source = extract_text_plumber(pdf_bytes), "pdfplumber (faux gras dédoublonné)"
+            a.notes.append(f"Faux gras : {fake_bold} mot(s) imprimé(s) en double, lus une seule fois.")
+        else:
+            a.text, a.text_source = extract_text(io.BytesIO(pdf_bytes)), "pypdf (mode mise en page)"
         if len(fallback) > 2 * len(a.text.replace(" ", "")):  # pypdf passe parfois à côté de presque tout le texte
             a.text, a.text_source = fallback, "pdfplumber (pypdf n'a lu qu'une petite partie du texte)"
     except PdfExtractionError as exc:
@@ -187,7 +206,8 @@ def analyze(
                 "enregistrer un modèle pour ce fournisseur."
             )
         return a
-    a.chosen = next((c for c in a.candidates if c.name == choice), None)
+    a.chosen = best_version(a.candidates, versions) if choice in versions else None
+    a.chosen = a.chosen or next((c for c in a.candidates if c.name == choice), None)
     if a.chosen is None:
         a.error = f"Le format « {choice} » n'existe plus : choisissez-en un autre."
     elif not a.chosen.items:

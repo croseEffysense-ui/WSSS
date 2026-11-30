@@ -26,7 +26,7 @@ from .quality import (
 )
 from .table_parser import (
     BARCODE_RE, FOOTER_RE, ROLE_CONT, ROLE_FOOTER, ROLE_ITEM, SIZE_PAIR_RE, SKU_TOKEN_RE, Column, Line, ParseOptions, TableTrace,
-    _merge_header, _set_zones, assign_fields, cells, find_header, grid_row, parse_amount, parse_pages,
+    NUMERIC_FIELDS, _merge_header, _set_zones, assign_fields, cells, find_header, grid_row, parse_amount, parse_pages,
 )
 
 METHOD_LABELS = "en-têtes reconnus"
@@ -231,7 +231,10 @@ def _cell_texts(columns: list[Column], lines: list[Line]) -> list[dict[int, str]
     for line in lines:
         row: dict[int, list[str]] = {}
         for w in line.words:
-            idx = next((n for n, c in enumerate(columns) if c.holds(w)), None)
+            holders = [n for n, c in enumerate(columns) if c.holds(w)]
+            if parse_amount(w.text) is None:  # un mot de texte va à la colonne de texte plutôt qu'à la colonne chiffrée
+                holders = [n for n in holders if columns[n].field not in NUMERIC_FIELDS] or holders
+            idx = holders[0] if holders else None
             if idx is not None:
                 row.setdefault(idx, []).append(w.text)
         rows.append({k: " ".join(v) for k, v in row.items()})

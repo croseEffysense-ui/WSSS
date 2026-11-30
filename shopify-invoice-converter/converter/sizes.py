@@ -81,6 +81,80 @@ def convert_size(value: str, system: str, chart: str, charts: Charts) -> tuple[s
     return converted, None
 
 
+# ----------------------------- Taille écrite dans la désignation -----------------------------
+# Motifs prédéfinis (option `size_pattern` d'un modèle) : clé -> (libellé pour l'utilisateur, expression régulière dont
+# le groupe 1 est la taille). Choisis à l'écran 4 « Tailles » de l'assistant ; la taille trouvée est retirée du nom.
+_NUM = r"\d{1,2}(?:[.,]5)?"
+SIZE_PATTERNS: dict[str, tuple[str, str]] = {
+    "letter_code": ("« M07 », « M08.5 » → taille 7, 8.5 (lettre M ou W collée à la pointure)",
+                    rf"(?<![A-Za-z0-9])[MW]0?({_NUM})(?![A-Za-z0-9.,])"),
+    "us_mark": ("« US 9 », « US9.5 » → taille 9, 9.5", rf"(?<![A-Za-z0-9])US\s?({_NUM})(?![\d.,])"),
+    "uk_mark": ("« UK 8 », « UK8.5 » → taille 8, 8.5", rf"(?<![A-Za-z0-9])UK\s?({_NUM})(?![\d.,])"),
+    "eu_mark": ("« EU 42 », « 42 EU » → taille 42",
+                r"(?<![A-Za-z0-9])(?:EUR?\s?(\d{2}(?:[.,]5)?)(?![\d.,])|(\d{2}(?:[.,]5)?)\s?EUR?(?![A-Za-z0-9]))"),
+    "size_label": ("« Size: M », « Taille : 42 » → taille M, 42",
+                   r"(?<![A-Za-z0-9])(?:size|taille|pointure)\s*:?\s*([A-Za-z0-9][A-Za-z0-9.,/]{0,5})(?![A-Za-z0-9])"),
+    "last_segment": ("dernier morceau après un tiret : « … - XL », « … - 42 » → taille XL, 42",
+                     r"\s-\s(\d?X{0,3}[SML]|XXS|XS|\d{1,2}(?:[.,]5)?)\s*$"),
+}
+SIZE_PATTERN_MIN_SHARE = 0.8  # part des désignations où le motif trouve UNE taille pour être proposé automatiquement
+
+
+def size_pattern_label(key: str) -> str:
+    return SIZE_PATTERNS[key][0] if key in SIZE_PATTERNS else "aucun (taille non lue dans le nom)"
+
+
+def _clean_name(text: str) -> str:
+    """Nom sans la taille retirée : séparateurs doublés ou orphelins nettoyés (« Black -  - Cream » -> « Black - Cream »)."""
+    text = re.sub(r"\s+", " ", text)
+    text = re.sub(r"(\s-\s*)+-\s", " - ", text)
+    return re.sub(r"^[\s\-/]+|[\s\-/]+$", "", text).strip()
+
+
+def size_from_text(text: str, pattern: str) -> tuple[str, str, Optional[str]]:
+    """(taille, nom sans la taille, problème) d'après un motif prédéfini (SIZE_PATTERNS).
+
+    Exactement une taille trouvée : retirée du nom (« 1 PM - Black - M07 - Cream » -> (« 7 », « 1 PM - Black - Cream »)).
+    Aucune : (« », nom inchangé, None). Plusieurs : (« », nom inchangé, « Taille ambiguë … ») : rien n'est deviné."""
+    if pattern not in SIZE_PATTERNS:
+        return "", text, None
+    found = list(re.finditer(SIZE_PATTERNS[pattern][1], text or "", re.I))
+    if not found:
+        return "", text, None
+    if len(found) > 1:
+        return "", text, f"Taille ambiguë : {len(found)} tailles dans le nom ({', '.join(m.group(0).strip(' -') for m in found)}) : vérifiez-la"
+    m = found[0]
+    size = next(g for g in m.groups() if g).replace(",", ".")
+    size = re.sub(r"^0+(?=\d)", "", size).upper()
+    return size, _clean_name(text[: m.start()] + " " + text[m.end():]), None
+
+
+def suggest_size_pattern(descriptions: list[str]) -> str:
+    """Motif qui trouve exactement une taille dans au moins 80 % des désignations (le premier dans l'ordre de
+    SIZE_PATTERNS) ; vide si aucun. Seulement une proposition : l'utilisateur la confirme à l'écran 4."""
+    texts = [d for d in descriptions if str(d or "").strip()]
+    if not texts:
+        return ""
+    for key in SIZE_PATTERNS:
+        hits = sum(1 for d in texts if size_from_text(d, key)[0])
+        if hits >= SIZE_PATTERN_MIN_SHARE * len(texts):
+            return key
+    return ""
+
+
+def preview_sizes(descriptions: list[str], pattern: str, system: str, chart: str, charts: Charts,
+                  limit: int = 6) -> list[dict[str, str]]:
+    """Aperçu pour l'écran 4 : désignation lue -> taille lue -> taille FR (tableau choisi) -> nom sans la taille."""
+    rows = []
+    for d in list(dict.fromkeys(descriptions))[:limit]:
+        size, name, problem = size_from_text(d, pattern)
+        fr, warn = convert_size(size, system, chart, charts) if size else ("", None)
+        rows.append({"Désignation sur la facture": d, "Taille lue": size or ("⚠️ ambiguë" if problem else "—"),
+                     "Taille FR": (fr if not warn else f"⚠️ {fr} (non convertie)") if size else "—",
+                     "Nom sans la taille": name})
+    return rows
+
+
 def validate_charts(rows: list[dict]) -> list[str]:
     """Erreurs du tableau de correspondances (liste vide = valide)."""
     errors: list[str] = []

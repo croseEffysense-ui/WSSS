@@ -12,8 +12,8 @@ import streamlit as st
 
 from .config import get_store, load_json, save_json
 from .formats import (
-    FIELD_LABELS, MAX_COLUMNS, TABLE_FIELDS, field_key, keep_hidden_fields, normalize_label, profiles_from_doc, validate_format,
-    validate_table,
+    FIELD_LABELS, MAX_COLUMNS, TABLE_FIELDS, entry_version, field_key, is_archived, keep_hidden_fields, normalize_label,
+    profiles_from_doc, validate_format, validate_table,
 )
 from .normalizer import as_list
 from .sizes import DOC_SIZES, SIZE_SYSTEMS, chart_names, size_key, validate_charts
@@ -189,9 +189,10 @@ def validate_templates(df: pd.DataFrame) -> tuple[list[dict], list[str]]:
     """Tableau éditable (name, match, un en-tête par champ, notes) -> (modèles par en-têtes à enregistrer, erreurs)."""
     templates: list[dict] = []
     errors: list[str] = []
-    names: set[str] = set()
+    names: set[tuple[str, int]] = set()
     for n, (_, r) in enumerate(df.iterrows(), start=1):
         name, match, notes = _cell(r.get("name")), _cell(r.get("match")), _cell(r.get("notes"))
+        version_text, label, archived = _cell(r.get("version")), _cell(r.get("version_label")), _cell(r.get("archived"))
         system, chart = _cell(r.get("size_system")).upper(), _cell(r.get("size_chart"))
         vendor, dtype = _cell(r.get("default_vendor")), _cell(r.get("default_type"))
         table = {fld: _cell(r.get(label)) for fld, label in TABLE_FIELDS.items() if _cell(r.get(label))}
@@ -200,13 +201,22 @@ def validate_templates(df: pd.DataFrame) -> tuple[list[dict], list[str]]:
         errors += [f"Modèle {n} : {e}" for e in validate_table(name, table)]
         if system and system not in SIZE_SYSTEMS:
             errors.append(f"Modèle {n} : système de tailles « {system} » inconnu (vide = FR/EU, ou {', '.join(SIZE_SYSTEMS)})")
+        version = entry_version({"version": version_text})
+        if not version:
+            errors.append(f"Modèle {n} : n° de version « {version_text} » illisible (un nombre entier : 1, 2, 3…)")
         if name:
-            if name.lower() in names:
-                errors.append(f"Modèle {n} : fournisseur « {name} » en double")
-            names.add(name.lower())
+            if (name.lower(), version) in names:
+                errors.append(f"Modèle {n} : fournisseur « {name} »" + (f" version {version}" if version > 1 else "") + " en double")
+            names.add((name.lower(), version))
         entry = {"name": name, "table": table, "match": match}
         entry.update({k: v for k, v in (("size_system", system), ("size_chart", chart),
                                         ("default_vendor", vendor), ("default_type", dtype)) if v})
+        if version > 1:
+            entry["version"] = version
+        if label:
+            entry["version_label"] = label
+        if is_archived({"archived": archived}):
+            entry["archived"] = True
         templates.append({**entry, "notes": notes})
     return templates, errors
 
@@ -464,17 +474,26 @@ def _templates_editor(doc: dict) -> None:
         {"name": f.get("name", ""), "match": f.get("match", ""),
          **{label: f["table"].get(fld) for fld, label in TABLE_FIELDS.items()},
          "size_system": f.get("size_system", ""), "size_chart": f.get("size_chart", ""),
-         "default_vendor": f.get("default_vendor", ""), "default_type": f.get("default_type", ""), "notes": f.get("notes", "")}
+         "default_vendor": f.get("default_vendor", ""), "default_type": f.get("default_type", ""),
+         "version": str(entry_version(f) or f.get("version", "")), "version_label": f.get("version_label", ""),
+         "archived": "oui" if is_archived(f) else "non", "notes": f.get("notes", "")}
         for f in doc.get("formats", []) if _is_template(f)
     ]
     edited = st.data_editor(
-        _text_df(pd.DataFrame(rows, columns=["name", "match", *TABLE_FIELDS.values(), "size_system", "size_chart",
-                                             "default_vendor", "default_type", "notes"])),
+        _text_df(pd.DataFrame(rows, columns=["name", "version", "version_label", "archived", "match", *TABLE_FIELDS.values(),
+                                             "size_system", "size_chart", "default_vendor", "default_type", "notes"])),
         num_rows="dynamic",
         width="stretch",
         key=f"ed_templates_{_ver()}",
         column_config={
             "name": st.column_config.TextColumn("Fournisseur", required=True),
+            "version": st.column_config.TextColumn(
+                "Version", help="1, 2, 3… : une ligne par version du modèle d'un même fournisseur. La plus récente non archivée est la version actuelle.",
+            ),
+            "version_label": st.column_config.TextColumn("Libellé de la version", help="Ex. « factures depuis mars 2026 »"),
+            "archived": st.column_config.SelectboxColumn(
+                "Archivée", options=["non", "oui"], help="« oui » : version masquée (ni proposée, ni utilisée par la détection), sans être supprimée.",
+            ),
             "match": st.column_config.TextColumn(
                 "Texte qui le reconnaît", help="Présent sur toutes ses factures : nom de la société, n° de TVA… (pas le vôtre !)",
             ),

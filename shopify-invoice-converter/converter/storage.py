@@ -22,8 +22,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Mapping, Optional, Protocol
 
 from .formats import (
-    LIST_OPTIONS, TEXT_OPTIONS, columns_from_text, columns_to_text, reference_to_text, table_from_text, table_to_text,
-    template_options,
+    LIST_OPTIONS, TEXT_OPTIONS, VERSION_FIELDS, columns_from_text, columns_to_text, entry_version, is_archived,
+    reference_to_text, table_from_text, table_to_text, template_options,
 )
 from .sizes import DOC_SIZES
 
@@ -57,7 +57,8 @@ SHEET_SCHEMAS: dict[str, list[str]] = {
 SHEET_OPTIONAL: dict[str, list[str]] = {
     "product_types": ["size_chart"],
     "supplier_formats": ["match", "table", "size_system", "size_chart", "default_vendor", "default_type", "logo",
-                         *TEXT_OPTIONS, *LIST_OPTIONS, "reference"],  # options facultatives des modèles (formats.py)
+                         *TEXT_OPTIONS, *LIST_OPTIONS, "reference",  # options facultatives des modèles (formats.py)
+                         *VERSION_FIELDS],  # versions d'un modèle : n°, libellé, date de création, archivée (« oui »)
 }
 DOC_SHEETS: dict[str, list[str]] = {
     DOC_RULES: ["brands", "colors", "product_types", "settings", "title_ignore"],
@@ -190,6 +191,24 @@ def _ungrouped(mapping: Mapping) -> list[list[str]]:
     return rows
 
 
+def _version_fields(row: Mapping[str, str]) -> dict:
+    """Cellules de version d'une ligne de modèle -> champs JSON (absents si vides : version 1, non archivée)."""
+    out: dict = {}
+    if row["version"].strip():
+        n = entry_version({"version": row["version"]})
+        out["version"] = n if n else row["version"].strip()  # illisible : gardé tel quel, signalé par formats_from_doc
+    out.update({k: row[k].strip() for k in ("version_label", "created") if row[k].strip()})
+    if is_archived({"archived": row["archived"]}):
+        out["archived"] = True
+    return out
+
+
+def _version_cells(entry: Mapping) -> list[str]:
+    version = entry.get("version")
+    return [str(version) if version not in (None, "", 1) else "", str(entry.get("version_label") or ""),
+            str(entry.get("created") or ""), "oui" if is_archived(dict(entry)) else ""]
+
+
 def sheets_to_doc(name: str, sheets: Mapping[str, Rows]) -> dict:
     """Reconstruit un document de config à partir des onglets."""
     t = lambda s: _table(list(sheets.get(s) or []), s)  # noqa: E731
@@ -232,6 +251,7 @@ def sheets_to_doc(name: str, sheets: Mapping[str, Rows]) -> dict:
                 entry.update(table=table_from_text(r["table"]), match=r["match"])
                 entry.update({k: r[k] for k in ("size_system", "size_chart", "default_vendor", "default_type") if r[k]})
                 entry.update(template_options({k: r[k] for k in (*TEXT_OPTIONS, *LIST_OPTIONS, "reference")}))
+                entry.update(_version_fields(r))
             else:
                 entry["columns"] = columns_from_text(r["columns"])
             if r["logo"]:  # fichier du logo dans assets/logos/ (facultatif)
@@ -285,7 +305,7 @@ def doc_to_sheets(name: str, data: Mapping) -> dict[str, Rows]:
                   table_to_text(f.get("table") or {}), f.get("size_system", ""), f.get("size_chart", ""),
                   f.get("default_vendor", ""), f.get("default_type", ""), f.get("logo", ""),
                   *(str(f.get(k) or "") for k in TEXT_OPTIONS), *(" ; ".join(f.get(k) or []) for k in LIST_OPTIONS),
-                  reference_to_text(f.get("reference") or {})]
+                  reference_to_text(f.get("reference") or {}), *_version_cells(f)]
                  for f in data.get("formats", [])],
             )
         }

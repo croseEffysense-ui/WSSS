@@ -15,7 +15,7 @@ import re
 import unicodedata
 from typing import Optional
 
-from .sizes import SIZE_SYSTEMS
+from .sizes import SIZE_PATTERNS, SIZE_SYSTEMS
 
 # clé interne (attribut de LineItem) -> libellé affiché
 FIELD_LABELS: dict[str, str] = {
@@ -48,15 +48,24 @@ SIZE_LAYOUTS: dict[str, str] = {
     "none": "pas de tailles",
 }
 DECIMALS: dict[str, str] = {"": "automatique", ",": "virgule (1.234,56)", ".": "point (1,234.56)"}
-LIST_OPTIONS = ("ignore_lines", "page_break_labels")  # listes de textes (« ; » dans le Google Sheet)
+# listes de textes (« ; » dans le Google Sheet) ; forced_checks : contrôles bloquants forcés à l'enregistrement
+# (contrôle, justification, auteur, date), rappelés à chaque lecture d'une facture avec cette version du modèle
+LIST_OPTIONS = ("ignore_lines", "page_break_labels", "forced_checks")
 ITEM_LAYOUTS: dict[str, str] = {
     "": "une ligne par article (référence et quantité sur la même ligne)",
     "stacked": "article sur plusieurs lignes : la référence, puis les quantités et prix sur une ligne suivante",
 }
-TEXT_OPTIONS = ("size_layout", "sku_prefix", "decimal", "total_label", "units_label", "item_layout")
+TEXT_OPTIONS = ("size_layout", "sku_prefix", "decimal", "total_label", "units_label", "item_layout",
+                "size_pattern")  # size_pattern : taille écrite dans la désignation (sizes.SIZE_PATTERNS)
 REFERENCE_KEYS: dict[str, str] = {"lines": "lignes", "units": "unités", "total": "total"}
+# Versions d'un modèle : une ligne par version, même nom de fournisseur. Absents = version 1, non archivée.
+# version : n° (1, 2, 3…) ; version_label : libellé libre (« factures depuis mars 2026 ») ; created : date de création ;
+# archived : version masquée (ni proposée, ni utilisée par la détection), jamais supprimée.
+VERSION_FIELDS = ("version", "version_label", "created", "archived")
+VERSION_SEP = " · v"  # clé d'une ancienne version : « Carhartt WIP · v1 » ; la version actuelle garde le nom seul
+_YES = {"oui", "yes", "true", "vrai", "x", "1"}
 # champs absents des éditeurs de Paramètres : reportés tels quels quand ces éditeurs enregistrent
-HIDDEN_FIELDS = ("logo", *TEXT_OPTIONS, *LIST_OPTIONS, "reference")
+HIDDEN_FIELDS = ("logo", *TEXT_OPTIONS, *LIST_OPTIONS, "reference", "created")
 
 # Variantes acceptées quand le format est saisi à la main (ex. dans Google Sheets)
 _ALIASES: dict[str, str] = {
@@ -212,30 +221,39 @@ def formats_from_doc(doc: dict) -> tuple[dict[str, list[str]], dict[str, dict], 
     Les formats invalides sont ignorés (et signalés) plutôt que de bloquer toute l'application.
     """
     profiles: dict[str, list[str]] = {}
-    templates: dict[str, dict] = {}
+    versions: dict[str, list[tuple[int, str, dict]]] = {}  # fournisseur (minuscules) -> [(n° de version, nom, modèle)]
     problems: list[str] = []
-    seen: set[str] = set()
+    seen: set[str] = set()  # noms des formats « colonnes »
+    seen_versions: set[tuple[str, int]] = set()  # (fournisseur, version) des modèles par en-têtes
     for n, entry in enumerate(doc.get("formats", []), start=1):
         name = str(entry.get("name") or "").strip()
         label = f"« {name} »" if name else f"n°{n}"
         table = {str(k): str(v) for k, v in (entry.get("table") or {}).items() if str(v).strip()}
+        version = entry_version(entry)
         if table:
             errors = validate_table(name, table)
             system = str(entry.get("size_system") or "").strip().upper()
             if system and system not in SIZE_SYSTEMS:
                 errors.append(f"système de tailles « {system} » inconnu (permis : vide = FR/EU, {', '.join(SIZE_SYSTEMS)})")
             errors += validate_options(entry)
+            if not version:
+                errors.append(f"n° de version « {entry.get('version')} » illisible (un nombre entier : 1, 2, 3…)")
+            if not errors and (name.lower() in seen or (name.lower(), version) in seen_versions):
+                errors.append("nom en double" if version == 1 else f"version {version} en double")
         else:
             columns = [str(c) for c in entry.get("columns", [])]
             errors = validate_format(name, columns)
-        if not errors and name.lower() in seen:
-            errors.append("nom en double")
+            if not errors and (name.lower() in seen or any(s == name.lower() for s, _ in seen_versions)):
+                errors.append("nom en double")
         if errors:
+            label += f" (version {version})" if table and version > 1 else ""
             problems.append(f"Format {label} ignoré : {' ; '.join(errors)}")
             continue
-        seen.add(name.lower())
         if table:
-            templates[name] = {
+            seen_versions.add((name.lower(), version))
+            if is_archived(entry):
+                continue  # version archivée : conservée dans la config, absente de l'application
+            versions.setdefault(name.lower(), []).append((version, name, {
                 "table": table,
                 "match": str(entry.get("match") or "").strip(),
                 "size_system": str(entry.get("size_system") or "").strip().upper(),  # vide = tailles déjà FR/EU
@@ -244,9 +262,19 @@ def formats_from_doc(doc: dict) -> tuple[dict[str, list[str]], dict[str, dict], 
                 "default_vendor": str(entry.get("default_vendor") or "").strip(),
                 "default_type": str(entry.get("default_type") or "").strip(),
                 **template_options(entry),  # options facultatives : présentes seulement si renseignées
-            }
+                **{k: str(entry[k]).strip() for k in ("version_label", "created") if str(entry.get(k) or "").strip()},
+            }))
         else:
+            seen.add(name.lower())
             profiles[name] = columns
+    # Clés : la version actuelle (n° le plus élevé non archivé) garde le nom du fournisseur, les anciennes deviennent
+    # « Nom · v1 »… Ordre : version actuelle d'abord, puis les plus récentes (à lecture égale, la détection garde la première).
+    templates: dict[str, dict] = {}
+    for rows in versions.values():
+        rows.sort(key=lambda r: -r[0])
+        supplier = rows[0][1]
+        for i, (version, _, tpl) in enumerate(rows):
+            templates[supplier if i == 0 else version_key(supplier, version)] = {**tpl, "supplier": supplier, "version": version}
     return profiles, templates, problems
 
 
@@ -259,18 +287,99 @@ def profiles_from_doc(doc: dict) -> tuple[dict[str, list[str]], list[str]]:
 def upsert_template(
     doc: dict, name: str, table: dict[str, str], match: str = "", notes: str = "", size_system: str = "", size_chart: str = "",
     default_vendor: str = "", default_type: str = "", options: Optional[dict] = None,
+    version: Optional[int] = None, version_label: str = "", created: str = "",
 ) -> dict:
-    """Ajoute (ou remplace, même nom sans tenir compte de la casse) un modèle par en-têtes ; retourne le nouveau doc.
+    """Ajoute (ou remplace) un modèle par en-têtes ; retourne le nouveau doc.
 
-    `options` = options facultatives (size_layout, ignore_lines…, voir template_options) ; le logo existant est conservé.
+    `version` : n° de la version à remplacer ou à créer (voir next_version) ; None = la version actuelle (n° le plus élevé
+    non archivé), ou la version 1 d'un nouveau fournisseur. Les autres versions du fournisseur ne sont jamais touchées.
+    `options` = options facultatives (size_layout, ignore_lines…, voir template_options) ; le logo existant est conservé,
+    ainsi que le libellé et la date d'une version remplacée (sauf s'ils sont donnés).
     """
+    key = name.strip().lower()
+    if version is None:
+        version = current_version(doc, name) or 1
     entry = {"name": name.strip(), "table": {k: v for k, v in table.items() if str(v).strip()}, "match": match.strip()}
     entry.update({k: v.strip() for k, v in (("size_system", size_system.upper()), ("size_chart", size_chart),
                                            ("default_vendor", default_vendor), ("default_type", default_type)) if v.strip()})
     entry.update(template_options(options or {}))
+    if version > 1:
+        entry["version"] = version
+    entry.update({k: v.strip() for k, v in (("version_label", version_label), ("created", created)) if v.strip()})
     entry["notes"] = notes
-    formats = [f for f in doc.get("formats", []) if str(f.get("name", "")).strip().lower() != name.strip().lower()]
-    return {**doc, "formats": keep_logos(doc.get("formats", []), [*formats, entry])}
+    old = doc.get("formats", [])
+    same = lambda f: str(f.get("name", "")).strip().lower() == key and entry_version(f) == version  # noqa: E731
+    prev = next((f for f in old if same(f)), {})
+    entry.update({k: prev[k] for k in ("version_label", "created") if _filled(prev.get(k)) and not _filled(entry.get(k))})
+    formats = [entry if same(f) else f for f in old] if prev else [*old, entry]  # la version remplacée garde sa place
+    return {**doc, "formats": keep_logos(old, formats)}
+
+
+# ----------------------------- Versions d'un modèle -----------------------------
+def entry_version(entry: dict) -> int:
+    """N° de version d'une ligne de modèle : 1 si absent ; 0 si illisible (« deux »). Accepte 2, « 2 », « v2 »."""
+    raw = entry.get("version")
+    if raw is None or str(raw).strip() == "":
+        return 1
+    if isinstance(raw, bool):
+        return 0
+    if isinstance(raw, (int, float)):
+        return int(raw) if raw >= 1 and int(raw) == raw else 0
+    m = re.fullmatch(r"v?\s*(\d+)(?:\.0+)?", str(raw).strip().lower())
+    return int(m.group(1)) if m and int(m.group(1)) >= 1 else 0
+
+
+def is_archived(entry: dict) -> bool:
+    """Version archivée ? (true, « oui », « x »…)."""
+    raw = entry.get("archived")
+    return raw is True or str(raw or "").strip().lower() in _YES
+
+
+def version_key(supplier: str, version: int) -> str:
+    """Clé d'une ANCIENNE version dans les modèles chargés : « Carhartt WIP · v1 »."""
+    return f"{supplier}{VERSION_SEP}{version}"
+
+
+def _rows_of(doc: dict, name: str) -> list[dict]:
+    key = str(name).strip().lower()
+    return [f for f in doc.get("formats", []) if str(f.get("name", "")).strip().lower() == key and f.get("table")]
+
+
+def current_version(doc: dict, name: str) -> int:
+    """N° de la version actuelle d'un fournisseur (le plus élevé non archivé) ; 0 s'il n'en a aucune."""
+    return max((entry_version(f) for f in _rows_of(doc, name) if not is_archived(f)), default=0)
+
+
+def next_version(doc: dict, name: str) -> int:
+    """N° d'une nouvelle version : le plus élevé existant (archivées comprises) + 1 ; 1 pour un nouveau fournisseur."""
+    return max((entry_version(f) for f in _rows_of(doc, name)), default=0) + 1
+
+
+def archive_version(doc: dict, name: str, version: int) -> dict:
+    """Marque une version archivée (rien n'est supprimé) ; ValueError si elle n'existe pas."""
+    key, found = str(name).strip().lower(), False
+    formats = []
+    for f in doc.get("formats", []):
+        if str(f.get("name", "")).strip().lower() == key and f.get("table") and entry_version(f) == version:
+            f, found = {**f, "archived": True}, True
+        formats.append(f)
+    if not found:
+        raise ValueError(f"version {version} du modèle « {name} » introuvable")
+    return {**doc, "formats": formats}
+
+
+def supplier_versions(templates: dict[str, dict]) -> dict[str, list[str]]:
+    """{fournisseur: [clés de ses versions utilisables, version actuelle d'abord]} (une seule clé sans versions)."""
+    out: dict[str, list[str]] = {}
+    for key, tpl in templates.items():
+        out.setdefault(tpl.get("supplier", key), []).append(key)
+    return out
+
+
+def version_caption(template: dict, current: bool = False) -> str:
+    """« v2 — factures depuis mars 2026 · créée le 2026-11-30 (actuelle) »."""
+    details = [d for d in (template.get("version_label", ""), f"créée le {template['created']}" if template.get("created") else "") if d]
+    return f"v{template.get('version', 1)}" + (f" — {' · '.join(details)}" if details else "") + (" (actuelle)" if current else "")
 
 
 def keep_logos(old_formats: list[dict], new_formats: list[dict]) -> list[dict]:
@@ -282,15 +391,20 @@ def keep_logos(old_formats: list[dict], new_formats: list[dict]) -> list[dict]:
 
 
 def keep_hidden_fields(old_formats: list[dict], new_formats: list[dict], keys: tuple[str, ...] = HIDDEN_FIELDS) -> list[dict]:
-    """Reporte les champs `keys` des anciens formats sur les nouveaux de même nom quand ils y manquent (casse ignorée).
+    """Reporte les champs `keys` des anciens formats sur les nouveaux de même nom et même version quand ils y manquent
+    (casse ignorée). Le logo, commun au fournisseur, est repris de n'importe laquelle de ses versions.
 
     Les éditeurs de Paramètres n'affichent ni le logo ni les options avancées : sans ce report, ils seraient effacés.
     """
-    old = {str(f.get("name", "")).strip().lower(): f for f in old_formats}
+    name_of = lambda f: str(f.get("name", "")).strip().lower()  # noqa: E731
+    old = {(name_of(f), entry_version(f)): f for f in old_formats}
+    logos = {name_of(f): f["logo"] for f in old_formats if _filled(f.get("logo"))}
     out = []
     for f in new_formats:
-        prev = old.get(str(f.get("name", "")).strip().lower(), {})
+        prev = old.get((name_of(f), entry_version(f)), {})
         missing = {k: prev[k] for k in keys if _filled(prev.get(k)) and not _filled(f.get(k))}
+        if "logo" in keys and not _filled(f.get("logo")) and "logo" not in missing and name_of(f) in logos:
+            missing["logo"] = logos[name_of(f)]
         out.append({**f, **missing} if missing else f)
     return out
 
@@ -335,7 +449,8 @@ def template_options(entry: dict) -> dict:
     """Options facultatives renseignées d'un format ; clés absentes si vides : les modèles existants restent identiques.
 
     size_layout : disposition des tailles (SIZE_LAYOUTS) ; sku_prefix : libellé devant la référence dans la désignation
-    (« Art.-Nr. ») ; decimal : séparateur décimal ; total_label / units_label : libellés du total HT et du total d'unités
+    (« Art.-Nr. ») ; size_pattern : taille écrite dans la désignation (« M07 », voir sizes.SIZE_PATTERNS) ;
+    decimal : séparateur décimal ; total_label / units_label : libellés du total HT et du total d'unités
     imprimés ; ignore_lines : textes des lignes du tableau à ignorer ; page_break_labels : lignes de report de page qui ne
     ferment pas le tableau ; reference : lignes, unités et total de la facture exemple (diagnostic).
     """
@@ -343,7 +458,7 @@ def template_options(entry: dict) -> dict:
     for key in TEXT_OPTIONS:
         value = str(entry.get(key) or "").strip()
         if value:
-            out[key] = value.lower() if key in ("size_layout", "item_layout") else value
+            out[key] = value.lower() if key in ("size_layout", "item_layout", "size_pattern") else value
     for key in LIST_OPTIONS:
         values = _text_list(entry.get(key))
         if values:
@@ -362,6 +477,8 @@ def validate_options(entry: dict) -> list[str]:
         errors.append(f"disposition des tailles « {opts['size_layout']} » inconnue (permises : vide, {', '.join(k for k in SIZE_LAYOUTS if k)})")
     if opts.get("item_layout", "") not in ITEM_LAYOUTS:
         errors.append(f"disposition des articles « {opts['item_layout']} » inconnue (permises : vide, stacked)")
+    if opts.get("size_pattern", "") and opts["size_pattern"] not in SIZE_PATTERNS:
+        errors.append(f"motif de taille « {opts['size_pattern']} » inconnu (permis : vide, {', '.join(SIZE_PATTERNS)})")
     if opts.get("decimal", "") not in DECIMALS:
         errors.append(f"séparateur décimal « {opts['decimal']} » inconnu (permis : vide, « , » ou « . »)")
     if opts.get("size_layout") in ("pairs", "column") and not str((entry.get("table") or {}).get("sizes") or "").strip():

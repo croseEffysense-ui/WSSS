@@ -15,7 +15,7 @@ from .analysis import NON_PRODUCT_RE, Analysis
 from .formats import normalize_label, supplier_in_text
 from .identifiers import is_own, squash
 from .models import LineItem
-from .table_parser import BARCODE_RE, ROLE_IGNORED, ROLE_ITEM, ROLE_OUTSIDE, parse_amount
+from .table_parser import BARCODE_RE, ROLE_FOOTER, ROLE_IGNORED, ROLE_ITEM, ROLE_OUTSIDE, parse_amount
 
 STATUS_OK, STATUS_WARNING, STATUS_BLOCKING = "ok", "warning", "blocking"
 STATUS_ICONS = {STATUS_OK: "✅", STATUS_WARNING: "⚠️", STATUS_BLOCKING: "⛔"}
@@ -39,6 +39,12 @@ _TTC_RE = re.compile(r"\bttc\b|\bincl|including|invoice total|total facture|[àa
 _TAX_RE = re.compile(r"\b(tva|vat|tax(es)?)\b", re.I)
 _HT_RE = re.compile(r"\bht\b|hors tax|\bexcl|\bnet\b|subtotal|sous[- ]?total|goods", re.I)
 _SKU_LIKE_RE = re.compile(r"^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9][A-Za-z0-9._/\-]{3,}$")
+# coordonnées bancaires ou de contact en début de ligne : jamais un article
+_CONTACT_RE = re.compile(
+    r"^\s*(iban|bic|swift|rib|t[ée]l(?:[ée]phone)?|phone|fax|mobile|siret|siren|tva|vat|tax number|e-?mail|account|bank)\b", re.I
+)
+_DIGIT_GROUPS_RE = re.compile(r"(?<!\S)\d{3,4}(?:\s+\d{3,4}){3,}(?!\S)")  # « 1680 7004 1738 0783 » : IBAN, RIB
+_FEE_CODE_RE =re.compile(r"^[A-Z0-9]{2,6}\s+(?=[^\W\d])")  # code court devant un libellé de frais : « SHP Shipment »
 
 KIND_HT, KIND_TTC, KIND_TAX, KIND_OTHER = "HT", "TTC", "TVA", "autre"
 
@@ -58,6 +64,22 @@ class Fee:
     page: int = 0
 
 
+# Actions de résolution proposées par l'assistant pour un contrôle bloquant (aucune impasse : voir resolution_actions)
+ACTION_NOT_ARTICLE = "not_article"  # marquer une ligne « pas un article » (ajoutée aux lignes ignorées du modèle)
+ACTION_UNITS = "fix_units"  # corriger le total d'unités annoncé lu sur la facture
+ACTION_TOTAL = "fix_total"  # choisir ou saisir le total HT imprimé
+ACTION_TABLE = "check_table"  # revoir les colonnes (écran 3)
+ACTION_HEADER = "change_header"  # choisir un autre en-tête de tableau (écran 3)
+ACTION_SUPPLIER = "fix_supplier"  # revoir le n° de TVA (écran 2)
+ACTION_NAME = "fix_name"  # changer le nom, ou choisir nouvelle version / correction (écrans 2 et 6)
+ACTION_FORCE = "force"  # dernier recours : enregistrer malgré le contrôle, justification écrite et tracée
+
+# Forçage : jamais pour l'identité du fournisseur (n° de TVA, nom) ni pour une lecture vide ; sinon possible,
+# justifié par écrit (MIN_JUSTIFICATION caractères au moins), tracé dans le modèle (forced_checks, notes) et rappelé à l'usage
+FORCEABLE = ("units", "total", "orphans", "clean", "arithmetic", "pages", "qty", "descriptions")
+MIN_JUSTIFICATION = 20
+
+
 @dataclass(frozen=True)
 class Check:
     key: str
@@ -68,6 +90,15 @@ class Check:
     @property
     def icon(self) -> str:
         return STATUS_ICONS[self.status]
+
+    @property
+    def forceable(self) -> bool:
+        return self.key in FORCEABLE or self.key.startswith("extra-")
+
+    @property
+    def actions(self) -> tuple[str, ...]:
+        """Actions de résolution à proposer (vide si le contrôle n'est pas bloquant)."""
+        return resolution_actions(self) if self.status == STATUS_BLOCKING else ()
 
 
 @dataclass
@@ -88,6 +119,11 @@ class QualityReport:
 
     def get(self, key: str) -> Optional[Check]:
         return next((c for c in self.checks if c.key == key), None)
+
+    @property
+    def can_force(self) -> bool:
+        """Enregistrement forcé possible : il reste des contrôles bloquants, tous forçables."""
+        return bool(self.blocking) and all(c.forceable for c in self.blocking)
 
     def text(self) -> str:
         """Rapport lisible (pour le dossier de diagnostic et les tests)."""
@@ -188,14 +224,30 @@ def line_total(item: LineItem) -> Optional[float]:
     return None
 
 
+def fee_label(text: str) -> Optional[str]:
+    """Libellé de frais d'une ligne du tableau, ou None : « Delivery Charge Non UK… », « Shipment », et aussi précédé
+    d'un code court et suivi des montants : « SHP Shipment 1 125.00 125.00 » -> « Shipment »."""
+    text = str(text or "").strip()
+    if NON_PRODUCT_RE.match(text):
+        return text
+    words: list[str] = []
+    for t in _FEE_CODE_RE.sub("", text, count=1).split():
+        if parse_amount(t) is not None:
+            break
+        words.append(t)
+    label = " ".join(words)
+    return label if label and NON_PRODUCT_RE.match(label) else None
+
+
 def fees(analysis: Analysis) -> list[Fee]:
     """Frais de la facture, exclus du CSV mais comptés dans le total imprimé : lignes de frais retirées
-    (« Delivery Charge… ») et lignes ignorées du tableau dont le libellé est un frais (« Shipment » puis « 1 120.00 120.00 »)."""
+    (« Delivery Charge… ») et lignes ignorées du tableau dont le libellé est un frais (« Shipment » puis « 1 120.00 120.00 »,
+    ou « SHP Shipment 1 125.00 125.00 »)."""
     out = [Fee(i.description, line_total(i) or 0.0) for i in analysis.fees]
     trace = analysis.table_trace
     lines = trace.lines if trace else []
     for n, lt in enumerate(lines):
-        if lt.role != ROLE_IGNORED or not NON_PRODUCT_RE.match(lt.text):
+        if lt.role != ROLE_IGNORED or not fee_label(lt.text):
             continue
         # montant sur la même ligne, sinon sur les lignes ignorées qui suivent (même page, 2 au plus)
         for nxt in [lt, *lines[n + 1 : n + 3]]:
@@ -203,26 +255,90 @@ def fees(analysis: Analysis) -> list[Fee]:
                 break
             amounts = [v for v in (parse_amount(t) for t in nxt.text.split()) if v is not None]
             if amounts:
-                out.append(Fee(lt.text.strip(), amounts[-1], lt.page))
+                out.append(Fee(fee_label(lt.text) or lt.text.strip(), amounts[-1], lt.page))  # « SHP Shipment 1… » -> « Shipment »
                 break
     return out
 
 
+def table_end(lines: list) -> int:
+    """Index (exclu) de la fin du tableau dans la trace : le 1er pied de tableau après le dernier article, sinon la
+    dernière ligne de frais après le dernier article (« SHP Shipment… »), sinon toute la trace."""
+    last_item = max((n for n, lt in enumerate(lines) if lt.role == ROLE_ITEM), default=-1)
+    if last_item < 0:
+        return len(lines)
+    footer = next((n for n in range(last_item + 1, len(lines)) if lines[n].role == ROLE_FOOTER), None)
+    if footer is not None:
+        return footer
+    fee = max((n for n in range(last_item + 1, len(lines)) if lines[n].role == ROLE_IGNORED and fee_label(lines[n].text)),
+              default=None)
+    return fee + 1 if fee is not None else len(lines)
+
+
 # ----------------------------- Contrôles -----------------------------
+_ACTIONS: dict[str, tuple[str, ...]] = {
+    "items": (ACTION_HEADER, ACTION_TABLE),
+    "total": (ACTION_TOTAL, ACTION_NOT_ARTICLE, ACTION_TABLE),
+    "units": (ACTION_UNITS, ACTION_NOT_ARTICLE, ACTION_TABLE),
+    "qty": (ACTION_NOT_ARTICLE, ACTION_TABLE),
+    "clean": (ACTION_NOT_ARTICLE, ACTION_TABLE),
+    "arithmetic": (ACTION_NOT_ARTICLE, ACTION_TABLE),
+    "pages": (ACTION_HEADER,),
+    "orphans": (ACTION_NOT_ARTICLE, ACTION_TABLE),
+    "descriptions": (ACTION_TABLE,),
+    "vat": (ACTION_SUPPLIER,),
+    "name": (ACTION_NAME,),
+}
+
+
+def resolution_actions(check: Check) -> tuple[str, ...]:
+    """Ce que l'utilisateur peut faire pour lever un contrôle bloquant ; le forçage en dernier, s'il est permis."""
+    actions = _ACTIONS.get(check.key, (ACTION_TABLE,))
+    return (*actions, ACTION_FORCE) if check.forceable else actions
+
+
+def orphan_lines(a: Analysis) -> list:
+    """Lignes ignorées du tableau qui ressemblent à des articles (avant la fin du tableau, hors frais et informations)."""
+    lines = a.table_trace.lines if a.table_trace else []
+    return [lt for lt in lines[:table_end(lines)] if lt.role == ROLE_IGNORED and not lt.detail.startswith("ligne d'information")
+            and _article_like(lt.text) and not fee_label(lt.text)]
+
+
+def not_article_label(text: str, article_texts: Iterable[str] = ()) -> str:
+    """Texte à ajouter aux lignes ignorées du modèle pour écarter cette ligne (« Ce n'est pas un article »).
+
+    Les mots sans chiffres (« IBAN: », « Remise fidélité ») valent pour les factures suivantes, s'ils font au moins
+    4 lettres et ne figurent dans aucune ligne article (sinon de vrais articles seraient écartés) ; à défaut, la ligne entière."""
+    words = " ".join(t for t in str(text).split() if not re.search(r"\d", t)).strip()
+    key = normalize_label(words)
+    hay = [f" {normalize_label(t)} " for t in article_texts]
+    if len(key.replace(" ", "")) >= 4 and not any(f" {key} " in h for h in hay):
+        return words
+    return str(text).strip()
+
+
+def forced_entry(check: Check, justification: str, author: str, day: str) -> str:
+    """Trace d'un contrôle forcé, gardée dans le modèle (option forced_checks et notes) : « Unités (104 lues, 52 annoncées)
+    — justification — par Marie, le 2026-11-30 »."""
+    text = f"{check.label} ({check.detail}) — {' '.join(justification.split())} — par {' '.join(author.split())}, le {day}"
+    return text.replace(";", ",")  # « ; » sépare les éléments d'une liste dans le Google Sheet
+
+
 def _ratio(n: int, total: int) -> str:
     return f"{n}/{total} ({100 * n / total:.0f} %)" if total else "0/0"
 
 
 def _article_like(text: str) -> bool:
-    """Ligne qui ressemble à un article : courte, un code avec lettres et chiffres (pas un code-barres) et au moins un montant."""
+    """Ligne qui ressemble à un article : courte, un code avec lettres et chiffres (pas un code-barres) et au moins un montant.
+    Jamais une ligne de coordonnées (« IBAN: FR76 1680 7004… », « Phone: … ») ni une suite de groupes de chiffres (IBAN, RIB)."""
     tokens = text.split()
-    if len(tokens) > MAX_ARTICLE_WORDS:
+    if len(tokens) > MAX_ARTICLE_WORDS or _CONTACT_RE.match(text) or _DIGIT_GROUPS_RE.search(text):
         return False
     has_sku = any(_SKU_LIKE_RE.match(t) and not BARCODE_RE.match(t) and parse_amount(t) is None for t in tokens)
     return has_sku and any(parse_amount(t) is not None for t in tokens)
 
 
-def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str = "") -> list[Check]:
+def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str = "",
+                  declared_units: Optional[int] = None) -> list[Check]:
     items, checks = a.items, []
     n = len(items)
     checks.append(Check("items", "Articles lus", STATUS_OK if n else STATUS_BLOCKING, f"{n} ligne(s)" if n else "aucun article lu"))
@@ -249,10 +365,24 @@ def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str 
     # unités lues = unités annoncées
     # libellé du modèle s'il est renseigné (« Nombre de paires »), sinon les libellés courants (« Total units »…)
     units, declared = sum(i.qty for i in items), units_for_label(a.text, units_label) if units_label else a.declared_units
+    read = declared
+    if declared_units is not None:  # corrigé à la main dans l'assistant : le total lu sur la facture était faux
+        declared = declared_units
     if declared is None:
         checks.append(Check("units", "Unités", STATUS_WARNING, f"{units} lues ; total d'unités non imprimé : non vérifiable"))
     else:
-        checks.append(Check("units", "Unités", STATUS_OK if units == declared else STATUS_BLOCKING, f"{units} lues, {declared} annoncées"))
+        fixed = f" (corrigé à la main : la lecture de la facture donnait {read if read is not None else 'aucun total'})"             if declared_units is not None and read != declared_units else ""
+        checks.append(Check("units", "Unités", STATUS_OK if units == declared else STATUS_BLOCKING,
+                            f"{units} lues, {declared} annoncées{fixed}"))
+
+    # lignes de regroupement (sous-totaux d'un modèle) : ignorées, leurs sommes servent de contrôle supplémentaire
+    groups = a.table_trace.groups if a.table_trace else []
+    if groups:
+        g_units = sum(g["qty"] for g in groups)
+        g_total = sum(g["total"] for g in groups if g["total"] is not None)
+        checks.append(Check("groups", "Lignes de regroupement", STATUS_OK,
+                            f"{len(groups)} sous-total(aux) ignoré(s) (pas des articles), sommes vérifiées : {g_units} u."
+                            + (f", {g_total:.2f} €" if any(g['total'] is not None for g in groups) else "")))
 
     # quantités entières et positives
     bad_qty = [i.sku for i in items if i.qty <= 0 or any(w.startswith("Quantité non entière") for w in i.warnings)]
@@ -294,8 +424,7 @@ def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str 
         elif after:
             detail += f" ; page(s) {', '.join(map(str, after))} après le tableau : lignes qui ressemblent à des articles"
         checks.append(Check("pages", "Pages lues", status, detail))
-    orphans = [lt for lt in lines if lt.role == ROLE_IGNORED and not lt.detail.startswith("ligne d'information")
-               and _article_like(lt.text) and not NON_PRODUCT_RE.match(lt.text)]
+    orphans = orphan_lines(a)  # après la fin du tableau (pied, sinon dernière ligne de frais) : jamais des lignes oubliées
     checks.append(Check(
         "orphans", "Lignes oubliées dans le tableau", STATUS_BLOCKING if orphans else STATUS_OK,
         "; ".join(f"p{lt.page} « {lt.text[:60]} »" for lt in orphans[:5]) if orphans else "aucune",
@@ -303,7 +432,10 @@ def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str 
 
     # avertissements de confort
     short = [i.sku for i in items if len((i.description or "").strip()) < MIN_DESCRIPTION_CHARS]
-    if short:
+    if short and len(short) == n:  # aucune désignation lue : la colonne « Nom du produit » manque (jamais un modèle faux en silence)
+        checks.append(Check("descriptions", "Désignations", STATUS_BLOCKING,
+                            "aucun nom de produit lu : indiquez la colonne « Nom du produit » à l'écran 3"))
+    elif short:
         checks.append(Check("descriptions", "Désignations", STATUS_WARNING, f"vides ou très courtes : {', '.join(dict.fromkeys(short[:5]))}"))
     split = {i.sku for i in items if any(w.startswith("Somme des tailles") for w in i.warnings)}
     if split:
@@ -315,13 +447,16 @@ def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str 
 
 def _supplier_checks(a: Analysis, match: str, name: str, own: Iterable[str], templates: dict[str, dict], replacing: bool) -> list[Check]:
     checks: list[Check] = []
-    others = {n: t for n, t in templates.items() if not (replacing and n.strip().lower() == name.strip().lower())}
+    # remplacement ou nouvelle version : les versions du même fournisseur ne sont pas des conflits (même nom, même n° de TVA)
+    others = {n: t for n, t in templates.items()
+              if not (replacing and str(t.get("supplier", n)).strip().lower() == name.strip().lower())}
     match = match.strip()
     if not match:
         checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_WARNING,
                             "aucun : l'application ne pourra pas vérifier qu'un PDF vient bien de ce fournisseur"))
     elif is_own(match, own):
-        checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_BLOCKING, f"« {match} » est le nôtre (Wall Street), pas celui du fournisseur"))
+        checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_BLOCKING,
+                            f"« {match} » : numéro de TVA Wall Street retrouvé, ce n'est pas celui du fournisseur"))
     elif not supplier_in_text(match, a.text):
         checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_BLOCKING, f"« {match} » ne figure pas dans ce PDF"))
     else:
@@ -331,7 +466,7 @@ def _supplier_checks(a: Analysis, match: str, name: str, own: Iterable[str], tem
     if not name.strip():
         checks.append(Check("name", "Nom du modèle", STATUS_BLOCKING, "nom du fournisseur requis"))
     elif name.strip().lower() in {n.strip().lower() for n in others}:
-        checks.append(Check("name", "Nom du modèle", STATUS_BLOCKING, f"« {name.strip()} » existe déjà : confirmez le remplacement ou changez le nom"))
+        checks.append(Check("name", "Nom du modèle", STATUS_BLOCKING, f"« {name.strip()} » existe déjà : à l'enregistrement, choisissez nouvelle version ou correction, ou changez le nom"))
     else:
         checks.append(Check("name", "Nom du modèle", STATUS_OK, name.strip()))
     return checks
@@ -347,13 +482,15 @@ def quality_report(
     templates: Optional[dict[str, dict]] = None,
     replacing: bool = False,
     units_label: str = "",
+    declared_units: Optional[int] = None,
 ) -> QualityReport:
     """Contrôles avant enregistrement d'un modèle lu sur `analysis` (le PDF exemple lu avec ce modèle).
 
     `printed_total` = total HT imprimé confirmé par l'utilisateur ; `templates` = modèles déjà enregistrés
     (conflits de nom et de n° de TVA) ; `replacing` = l'utilisateur remplace le modèle existant du même nom ;
-    `units_label` = libellé du total d'unités propre au fournisseur (option `units_label` du modèle).
+    `units_label` = libellé du total d'unités propre au fournisseur (option `units_label` du modèle) ;
+    `declared_units` = total d'unités annoncé corrigé à la main par l'utilisateur (remplace celui lu sur la facture).
     """
     own = list(own)
     return QualityReport([*_supplier_checks(analysis, match, name, own, templates or {}, replacing),
-                          *_table_checks(analysis, printed_total, units_label)])
+                          *_table_checks(analysis, printed_total, units_label, declared_units)])

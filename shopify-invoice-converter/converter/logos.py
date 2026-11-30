@@ -32,6 +32,7 @@ class ModelCard:
     name: str
     kind: str
     logo: str = ""  # nom de fichier déclaré dans la config (peut être vide)
+    versions: int = 1  # versions utilisables du modèle (non archivées)
 
 
 def slugify(name: str) -> str:
@@ -71,16 +72,29 @@ def resolve_logo(logo: str, name: str, directory: Path) -> Optional[Path]:
 
 
 def model_cards(doc: dict, profiles: dict[str, list[str]], templates: dict[str, dict]) -> list[ModelCard]:
-    """Cartes des modèles utilisables, dans l'ordre de la config (formats invalides ou en double écartés)."""
+    """Cartes des modèles utilisables, dans l'ordre de la config (formats invalides ou en double écartés) : une carte
+    par fournisseur, quel que soit son nombre de versions ; logo pris sur n'importe laquelle de ses lignes."""
+    suppliers: dict[str, str] = {}  # minuscules -> nom de la version actuelle (= clé du modèle)
+    counts: dict[str, int] = {}
+    for key, tpl in templates.items():
+        supplier = tpl.get("supplier", key)
+        suppliers.setdefault(supplier.lower(), supplier)
+        counts[supplier] = counts.get(supplier, 0) + 1
+    logos: dict[str, str] = {}
+    for entry in doc.get("formats", []):
+        logo = str(entry.get("logo") or "").strip()
+        if logo:
+            logos.setdefault(str(entry.get("name") or "").strip().lower(), logo)
     cards: list[ModelCard] = []
     seen: set[str] = set()
     for entry in doc.get("formats", []):
-        name = str(entry.get("name") or "").strip()
-        if not name or name in seen or (name not in templates and name not in profiles):
+        raw = str(entry.get("name") or "").strip()
+        name = suppliers.get(raw.lower(), raw)
+        if not name or name.lower() in seen or (name not in templates and name not in profiles):
             continue
-        seen.add(name)
+        seen.add(name.lower())
         kind = KIND_TEMPLATE if name in templates else KIND_PROFILE
-        cards.append(ModelCard(name, kind, str(entry.get("logo") or "").strip()))
+        cards.append(ModelCard(name, kind, logos.get(name.lower(), ""), counts.get(name, 1)))
     return cards
 
 

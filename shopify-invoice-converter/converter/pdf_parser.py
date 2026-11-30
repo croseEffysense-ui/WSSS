@@ -8,6 +8,7 @@ répétés, EAN/Gencod dans le bloc.
 """
 from __future__ import annotations
 
+import io
 import re
 from typing import BinaryIO, Optional
 
@@ -32,6 +33,74 @@ FOOTER_RE = re.compile(
 
 class PdfExtractionError(Exception):
     """Erreur lisible (affichable telle quelle dans Streamlit)."""
+
+
+# Faux gras : certains logiciels impriment chaque caractère gras 2 fois, décalé d'une fraction de point (VPM : 0,38 pt).
+# Un doublon = même caractère, même police, même taille, presque au même endroit. Deux lettres identiques qui se suivent
+# (« ll », « ii » des conditions générales Vans) sont décalées d'une largeur de caractère entière : jamais retirées.
+FAKE_BOLD_MAX_DX = 1.0  # points : écart horizontal maximal…
+FAKE_BOLD_WIDTH_RATIO = 0.5  # … et au plus la moitié de la largeur du caractère
+FAKE_BOLD_MAX_DY = 0.5  # points : écart vertical maximal
+
+
+def dedupe_chars(chars: list[dict]) -> tuple[list[dict], set[int]]:
+    """Caractères pdfplumber sans les doublons du faux gras : (caractères gardés, dans l'ordre d'origine ; id() des
+    caractères gardés qui étaient imprimés en double, c.-à-d. en gras). Ne modifie pas les caractères."""
+    buckets: dict[tuple, list[dict]] = {}
+    kept: list[dict] = []
+    bold: set[int] = set()
+    for c in chars:
+        key = (c.get("text"), c.get("fontname"), round(float(c.get("size") or 0), 1))
+        row = int(float(c["top"]) // 1)
+        twin = None
+        for r in (row - 1, row, row + 1):
+            for k in buckets.get((*key, r), ()):
+                width = max(float(k["x1"]) - float(k["x0"]), 0.01)
+                if (abs(float(k["top"]) - float(c["top"])) <= FAKE_BOLD_MAX_DY
+                        and abs(float(k["x0"]) - float(c["x0"])) <= min(FAKE_BOLD_MAX_DX, FAKE_BOLD_WIDTH_RATIO * width)):
+                    twin = k
+                    break
+            if twin is not None:
+                break
+        if twin is not None:
+            bold.add(id(twin))
+            continue
+        buckets.setdefault((*key, row), []).append(c)
+        kept.append(c)
+    return kept, bold
+
+
+def dedupe_page(page):
+    """Page pdfplumber sans les caractères du faux gras : (page filtrée — la page elle-même s'il n'y a aucun doublon —,
+    nombre de caractères retirés, id() des caractères gras gardés)."""
+    chars = page.chars
+    kept, bold = dedupe_chars(chars)
+    removed = len(chars) - len(kept)
+    if not removed:
+        return page, 0, bold
+    keep = {id(c) for c in kept}
+    return page.filter(lambda obj: obj.get("object_type") != "char" or id(obj) in keep), removed, bold
+
+
+def extract_text_plumber(pdf_bytes: bytes) -> str:
+    """Texte de toutes les pages par pdfplumber (mise en page conservée), faux gras dédoublonné. Utilisé à la place de
+    pypdf quand le PDF imprime ses caractères gras 2 fois : pypdf répète alors les mots (« Total units:Total units: 5252 »)."""
+    try:
+        import pdfplumber
+    except ImportError as exc:  # pragma: no cover - dépendance déclarée dans requirements.txt
+        raise PdfExtractionError("Module « pdfplumber » manquant : pip install pdfplumber") from exc
+    pages = []
+    try:
+        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+            for page in pdf.pages:
+                clean, _, _ = dedupe_page(page)
+                pages.append(clean.extract_text(layout=True) or "")
+    except Exception as exc:  # noqa: BLE001 - pdfminer lève des exceptions très variées
+        raise PdfExtractionError(f"Lecture du texte impossible : {type(exc).__name__}: {exc}") from exc
+    full = "\n".join(pages).strip()
+    if not full:
+        raise PdfExtractionError("Aucun texte trouvé : le PDF est probablement un scan/une image.")
+    return full
 
 
 def extract_text(pdf_file: BinaryIO) -> str:

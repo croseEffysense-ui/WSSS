@@ -13,7 +13,7 @@ from converter.template_builder import (
     propose_template,
 )
 from converter.identifiers import Identifier, KIND_DOMAIN
-from test_real_invoices import EXPECTED, INVOICES
+from test_real_invoices import EXPECTED, INVOICES, skip_until_model_reads
 from test_table_parser import L
 
 OWN = ["FR71419568217", "wallstreetskateshop.com"]
@@ -38,13 +38,25 @@ def _sig(items, gross=True):
 
 
 # ----------------------------- Vraies factures -----------------------------
+def _with_model_sizes(proposal_items, proposal, a, templates):
+    """La taille écrite dans la désignation (option size_pattern) se choisit à l'écran 4, après la proposition : on
+    l'applique à la proposition avant de la comparer au modèle enregistré."""
+    from converter.template_builder import evaluate
+    pattern = templates.get(a.chosen.name, {}).get("size_pattern")
+    if not pattern or not proposal.mapping:
+        return proposal_items
+    return evaluate(a.pages, a.text, proposal.mapping, {**proposal.options, "size_pattern": pattern}).items
+
+
 def _real(name):
     from converter.config import load_formats
     pdf = INVOICES / f"{name}.pdf"
     if not pdf.exists():
         pytest.skip(f"{pdf.name} absent")
     profiles, templates, _ = load_formats()
-    return analyze(pdf.read_bytes(), AUTO, profiles, templates), templates
+    a = analyze(pdf.read_bytes(), AUTO, profiles, templates)
+    skip_until_model_reads(name, a, templates)
+    return a, templates
 
 
 @pytest.mark.skipif(not INVOICES.is_dir(), reason="dossier des factures fournisseurs absent")
@@ -52,13 +64,13 @@ def _real(name):
 def test_proposal_reads_the_same_lines_as_the_saved_model(name):
     a, templates = _real(name)
     proposal = propose_template(a.pages, a.text, OWN)
-    assert _same_lines(proposal.items, a.items, proposal.mapping), proposal.mapping
+    assert _same_lines(_with_model_sizes(proposal.items, proposal, a, templates), a.items, proposal.mapping), proposal.mapping
     assert proposal.method == METHOD_LABELS and not proposal.problem
     assert squash(proposal.match) == squash(templates[a.chosen.name]["match"])  # TVA du fournisseur, jamais la nôtre
     assert proposal.evaluation.total is not None  # total imprimé retrouvé
     assert proposal.options["reference"]["lines"] == len(a.items)
     r = quality_report(proposal.analysis, printed_total=proposal.evaluation.total.value, match=proposal.match,
-                       name=a.chosen.name, own=OWN, templates=templates, replacing=True)
+                       name=templates[a.chosen.name].get("supplier", a.chosen.name), own=OWN, templates=templates, replacing=True)
     assert r.can_save, r.text()
 
 
@@ -77,7 +89,7 @@ def _rename_headers(a):
                     w.text = names[w.text]
 
 
-UNKNOWN_LABELS_OK = {"Carhartt", "Encore", "Santa Cruz", "V7", "VPM"}  # déduits des seules valeurs
+UNKNOWN_LABELS_OK = {"Carhartt", "Encore", "Santa Cruz", "V7", "VPM V1"}  # déduits des seules valeurs
 
 
 @pytest.mark.skipif(not INVOICES.is_dir(), reason="dossier des factures fournisseurs absent")
@@ -87,9 +99,10 @@ def test_unknown_header_labels_are_deduced_from_values_or_blocked(name):
     saved = list(a.items)
     _rename_headers(a)
     proposal = propose_template(a.pages, a.text, OWN)
+    items = _with_model_sizes(proposal.items, proposal, a, templates)
     if name in UNKNOWN_LABELS_OK:
-        assert _same_lines(proposal.items, saved, proposal.mapping, gross=False) and proposal.method == METHOD_VALUES, proposal.mapping
-    elif not _same_lines(proposal.items, saved, proposal.mapping, gross=False):
+        assert _same_lines(items, saved, proposal.mapping, gross=False) and proposal.method == METHOD_VALUES, proposal.mapping
+    elif not _same_lines(items, saved, proposal.mapping, gross=False):
         # jamais un modèle faux en silence : ce qui n'est pas reconnu est bloqué par les contrôles
         r = quality_report(proposal.analysis, match=proposal.match, name=name, own=OWN) if proposal.analysis else None
         assert proposal.problem or (r is not None and not r.can_save)

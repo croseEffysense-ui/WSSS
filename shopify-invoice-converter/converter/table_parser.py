@@ -18,7 +18,8 @@ from typing import Optional
 
 from .formats import MULTI_COLUMN_FIELDS, TABLE_FIELDS, normalize_label
 from .models import LineItem
-from .pdf_parser import PdfExtractionError
+from .pdf_parser import PdfExtractionError, dedupe_page
+from .sizes import size_from_text
 
 NUMERIC_FIELDS = ("qty", "unit_price_gross", "unit_price_net", "total", "public_price")
 
@@ -86,12 +87,24 @@ NOISE_RE = re.compile(
     re.I,
 )
 
+# Titres de pied de facture (cellule entière, sans accents ni ponctuation) : le tableau des articles est terminé
+FOOTER_TITLE_RE = re.compile(
+    r"(payment (information|details|terms)|bank(ing)? details|coordonnees bancaires|informations? de paiement|"
+    r"(tax|vat) summary|recapitulatif (tva|des taxes)|terms (and )?conditions|conditions generales( de vente)?|"
+    r"notes|remarks|remarques|ship to|bill to|invoice to|adresse de livraison|adresse de facturation)"
+)
+# ligne d'information « Libellé: valeur » (1 à 5 mots sans chiffres, puis « : ») ; répétée -> jamais un article
+INFO_LINE_RE = re.compile(r"^([^\W\d_][^\W\d_.'/&-]*(?:[ .'/&-]+[^\W\d_]+){0,4})\s*:\s*\S")
+INFO_LINE_MIN_REPEAT = 3
+OVERFLOW_GAP = 1.5  # en largeurs de caractère : écart maximal entre deux mots d'une désignation qui déborde
+
 ROLE_OUTSIDE = "hors tableau"
 ROLE_HEADER = "en-tête"
 ROLE_ITEM = "article"
 ROLE_CONT = "suite d'article"
 ROLE_FOOTER = "pied de tableau"
 ROLE_IGNORED = "ignorée"
+ROLE_GROUP = "regroupement"  # sous-total d'un groupe d'articles (référence parente, Qté et Total = sommes du groupe)
 
 
 # ----------------------------- Structures -----------------------------
@@ -102,6 +115,7 @@ class Word:
     x1: float
     top: float
     bottom: float
+    bold: bool = False  # imprimé en faux gras (caractères en double, dédoublonnés à la lecture)
 
     @property
     def xc(self) -> float:
@@ -170,6 +184,7 @@ class ParseOptions:
     ignore_lines: tuple[str, ...] = ()  # lignes du tableau contenant l'un de ces textes : ignorées
     page_break_labels: tuple[str, ...] = ()  # « À reporter » : ligne ignorée SANS fermer le tableau
     item_layout: str = ""  # "" : référence et quantité sur la même ligne | "stacked" : quantités sur une ligne suivante
+    size_pattern: str = ""  # taille écrite dans la désignation (« M07 ») : clé de sizes.SIZE_PATTERNS ; "" = non lue
 
     @classmethod
     def from_template(cls, template: Optional[dict]) -> "ParseOptions":
@@ -181,6 +196,7 @@ class ParseOptions:
             ignore_lines=tuple(t.get("ignore_lines") or ()),
             page_break_labels=tuple(t.get("page_break_labels") or ()),
             item_layout=str(t.get("item_layout") or ""),
+            size_pattern=str(t.get("size_pattern") or ""),
         )
 
 
@@ -201,24 +217,40 @@ class TableTrace:
     lines: list[LineTrace] = field(default_factory=list)
     cells: list[dict[str, str]] = field(default_factory=list)  # par article : colonne -> texte lu sur la ligne
     problem: str = ""
+    # lignes de regroupement ignorées : {sku, qty, total, children, page, bold} (voir _group_rows)
+    groups: list[dict] = field(default_factory=list)
 
 
 # ----------------------------- Lecture du PDF -----------------------------
-def extract_pages(pdf_bytes: bytes) -> list[list[Line]]:
-    """PDF -> pages -> lignes de mots positionnés (pdfplumber)."""
+def extract_pages(pdf_bytes: bytes, stats: Optional[dict] = None) -> list[list[Line]]:
+    """PDF -> pages -> lignes de mots positionnés (pdfplumber).
+
+    Les caractères imprimés 2 fois (faux gras, voir pdf_parser.dedupe_chars) sont dédoublonnés et leurs mots marqués
+    `bold`. `stats` (facultatif) reçoit « fake_bold » : nombre de caractères en double retirés (0 : PDF inchangé)."""
     try:
         import pdfplumber
     except ImportError as exc:  # pragma: no cover - dépendance déclarée dans requirements.txt
         raise PdfExtractionError("Module « pdfplumber » manquant : pip install pdfplumber") from exc
     pages: list[list[Line]] = []
+    removed_total = 0
     try:
         with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
             for n, page in enumerate(pdf.pages, start=1):
-                raw = page.extract_words(x_tolerance=1.5, y_tolerance=2, keep_blank_chars=False)
-                words = [Word(w["text"], w["x0"], w["x1"], w["top"], w["bottom"]) for w in raw if w["text"].strip()]
+                clean, removed, bold = dedupe_page(page)
+                removed_total += removed
+                if not removed:  # cas général : lecture strictement identique à celle d'avant le dédoublonnage
+                    raw = page.extract_words(x_tolerance=1.5, y_tolerance=2, keep_blank_chars=False)
+                    words = [Word(w["text"], w["x0"], w["x1"], w["top"], w["bottom"]) for w in raw if w["text"].strip()]
+                else:
+                    raw = clean.extract_words(x_tolerance=1.5, y_tolerance=2, keep_blank_chars=False, return_chars=True)
+                    words = [Word(w["text"], w["x0"], w["x1"], w["top"], w["bottom"],
+                                  bold=2 * sum(id(c) in bold for c in w["chars"]) > len(w["chars"]))
+                             for w in raw if w["text"].strip()]
                 pages.append(group_lines(words, n))
     except Exception as exc:  # noqa: BLE001 - pdfminer lève des exceptions très variées
         raise PdfExtractionError(f"Lecture des positions impossible : {type(exc).__name__}: {exc}") from exc
+    if stats is not None:
+        stats["fake_bold"] = removed_total
     return pages
 
 
@@ -410,6 +442,32 @@ def by_field(columns: list[Column]) -> dict[str, Column]:
     return {c.field: c for c in columns if c.field}
 
 
+def is_number_word(w: Word) -> bool:
+    return parse_amount(w.text) is not None and not BARCODE_RE.match(w.text)
+
+
+def column_of(columns: list[Column], w: Word) -> Optional[Column]:
+    """Colonne d'un mot (règle de découpage, robuste au texte qui déborde) :
+    - un nombre va à la colonne la plus proche, alignement à droite ou centré (même règle que _numeric) quand c'est une
+      colonne chiffrée (Qté, prix, total) ;
+    - un mot de texte ne va jamais dans une colonne chiffrée : sous l'en-tête « Qty », la fin d'une désignation
+      (« / Natural Black ») reste à la colonne de texte à sa gauche ;
+    - sinon, la colonne dont la zone le contient (règle d'avant)."""
+    holders = [c for c in columns if c.holds(w)]
+    if is_number_word(w):
+        nearest = min(columns, key=lambda c: c.distance(w), default=None)
+        if nearest is not None and nearest.field in NUMERIC_FIELDS:
+            return nearest
+        return holders[0] if holders else None
+    text = [c for c in holders if c.field not in NUMERIC_FIELDS]
+    if text:
+        return text[0]
+    if holders:  # texte sous une colonne chiffrée : à la colonne de texte la plus proche à sa gauche
+        left = [c for c in columns if c.field not in NUMERIC_FIELDS and c.x0 <= w.x0]
+        return max(left, key=lambda c: c.x0, default=None)
+    return None
+
+
 def _sku_in_column(line: Line, col: Column) -> Optional[Word]:
     """Référence sous une colonne : 1er mot avec un chiffre (pas un code-barres), sinon code en majuscules seul."""
     zone = [w for w in line.words if col.holds(w) and SKU_TOKEN_RE.match(w.text) and not w.text.endswith(":")]
@@ -585,7 +643,34 @@ def _numeric(line: Line, fld: str, columns: list[Column], skip: Optional[set[int
 
 
 def _is_footer(line: Line) -> bool:
-    return any(FOOTER_RE.match(c.label) for c in cells(line))
+    """Fin du tableau : un total (« Sous-total », « Total units »…) ou un titre de pied de facture seul dans sa cellule
+    (« PAYMENT INFORMATION », « Bank details », « Terms & conditions »…)."""
+    return any(FOOTER_RE.match(c.label) or FOOTER_TITLE_RE.fullmatch(normalize_label(c.label)) for c in cells(line))
+
+
+def info_label(line: Line) -> str:
+    """Libellé normalisé d'une ligne « Libellé: valeur » (« HS Code: 640399 » -> « hs code »), sinon vide. Jamais les
+    libellés qui portent une donnée lue ailleurs (prix public, grille de tailles, référence, totaux)."""
+    m = INFO_LINE_RE.match(line.text)
+    if not m or len(cells(line)) != 1:  # « code EAN : | DECK OPUS » : la désignation continue dans une autre colonne
+        return ""
+    label = m.group(1)
+    if PUBLIC_PRICE_LABEL_RE.match(label + ":") or GRID_SIZE_LABEL_RE.match(label + ":") or GRID_QTY_LABEL_RE.match(label + ":") \
+            or INLINE_SKU_RE.match(label) or FOOTER_RE.match(label):
+        return ""
+    return normalize_label(label)
+
+
+def repeated_info_labels(pages: list[list[Line]], minimum: int = INFO_LINE_MIN_REPEAT) -> set[str]:
+    """Libellés de lignes « Libellé: valeur » répétés dans le document (« HS Code: », « Country of origin: »…) : ces
+    lignes d'information accompagnent chaque article mais n'en font pas partie (ni article, ni désignation)."""
+    counts: dict[str, int] = {}
+    for lines in pages:
+        for line in lines:
+            key = info_label(line)
+            if key:
+                counts[key] = counts.get(key, 0) + 1
+    return {k for k, n in counts.items() if n >= minimum}
 
 
 def parse_pages(
@@ -606,6 +691,7 @@ def parse_pages(
     rows: list[tuple[Line, list[Line]]] = []  # (ligne article, lignes de suite)
     inside = False
     traces: dict[int, LineTrace] = {}
+    info_labels = repeated_info_labels(pages)  # « HS Code: », « Country of origin: »… : jamais articles ni désignation
 
     def mark(ln: Line, role: str, detail: str) -> None:
         traces[id(ln)].role, traces[id(ln)].detail = role, detail
@@ -691,6 +777,8 @@ def parse_pages(
                 inside = False
             elif NOISE_RE.search(line.text) and not _size_pairs(line, columns):  # « 4423 / 1 » n'est pas « page 1/4 »
                 lt.role, lt.detail = ROLE_IGNORED, "ligne d'information (n° commande, douane, origine, page…)"
+            elif not (sku and qty) and info_label(line) in info_labels:
+                lt.role, lt.detail = ROLE_IGNORED, f"ligne d'information répétée (« {line.text.split(':')[0]}: »)"
             elif sku and qty:
                 lt.role = ROLE_ITEM
                 lt.detail = f"SKU {sku.text} · " + (f"Qté {qty.text}" if "qty" in fields else f"prix {qty.text}, quantités dans la grille")
@@ -713,10 +801,72 @@ def parse_pages(
             "Référence/Code/Article ou Désignation (ou un modèle fournisseur dont les libellés correspondent)."
         )
         return [], trace
-    items = [it for anchor, extra in rows for it in _build_items(anchor, extra, columns, trace, opts)]
+    built = [_build_items(anchor, extra, columns, trace, opts) for anchor, extra in rows]
+    groups = _group_rows(rows, built, columns)
+    for n, info in sorted(groups.items(), reverse=True):  # lignes de regroupement : tracées, jamais des articles
+        anchor, extra = rows[n]
+        trace.groups.insert(0, info)
+        mark(anchor, ROLE_GROUP, f"ligne de regroupement {info['sku']}{' en gras' if info['bold'] else ''} : sous-total de "
+                                 f"{info['children']} article(s), Qté {info['qty']}" + (
+                                     f", Total {info['total']:.2f}" if info["total"] is not None else "") + " (sommes vérifiées)")
+        for ln in extra:
+            mark(ln, ROLE_GROUP, f"suite de la ligne de regroupement {info['sku']}")
+        del trace.cells[n]
+    items = [it for n, its in enumerate(built) if n not in groups for it in its]
     if not items:
         trace.problem = "En-tête trouvé, mais aucune ligne ne contient à la fois une référence et une quantité sous ces colonnes."
     return items, trace
+
+
+def _amount_tol(total: float) -> float:
+    return max(0.05, 0.005 * abs(total))
+
+
+def _row_total(item: LineItem) -> Optional[float]:
+    if item.total is not None:
+        return item.total
+    return round(item.qty * item.unit_price_net, 2) if item.unit_price_net is not None else None
+
+
+def _group_rows(rows: list[tuple[Line, list[Line]]], built: list[list[LineItem]], columns: list[Column]) -> dict[int, dict]:
+    """Lignes de regroupement (sous-total d'un modèle, ex. VPM « F11000 | 1 PM - Black | 13 | 702.00 ») : {n° de ligne: infos}.
+
+    Règle (toutes les conditions) : une ligne avec référence S et quantité, SANS prix unitaire ; suivie d'au moins un
+    article dont la référence commence par S (et est plus longue), la série s'arrêtant au premier article qui ne
+    commence pas par S (même sur la page suivante) ; somme des Qté de la série = sa Qté ; si elle a un total, somme des
+    totaux = son total (à max(0,05 € ; 0,5 %) près). Le gras ne sert que d'indice dans la trace.
+    Préfixe trouvé mais sommes différentes : la ligne reste un article, avec une alerte (à corriger par l'utilisateur)."""
+    fields = by_field(columns)
+    # quantités dans une grille, ou aucune colonne de prix unitaire (« pas de PU » ne distinguerait rien) : pas de regroupement
+    if "qty" not in fields or not {"unit_price_gross", "unit_price_net"} & set(fields):
+        return {}
+    groups: dict[int, dict] = {}
+    for n, its in enumerate(built):
+        if len(its) != 1:
+            continue
+        head = its[0]
+        if not head.sku or head.qty <= 0 or head.unit_price_gross is not None or head.unit_price_net is not None:
+            continue
+        children: list[LineItem] = []
+        for nxt in built[n + 1:]:
+            if not nxt or not all(c.sku.startswith(head.sku) and len(c.sku) > len(head.sku) for c in nxt):
+                break
+            children += nxt
+        if not children:
+            continue
+        qty = sum(c.qty for c in children)
+        totals = [_row_total(c) for c in children]
+        total = round(sum(t for t in totals if t is not None), 2)
+        same_total = head.total is None or (None not in totals and abs(total - head.total) <= _amount_tol(head.total))
+        if qty == head.qty and same_total:
+            groups[n] = {"sku": head.sku, "qty": head.qty, "total": head.total, "children": len(children),
+                         "page": rows[n][0].page, "bold": all(w.bold for w in rows[n][0].words)}
+        else:
+            details = [f"Qté {head.qty} ≠ somme {qty}"] if qty != head.qty else []
+            details += [f"Total {head.total:.2f} ≠ somme {total:.2f}"] if not same_total else []
+            head.warnings.append(f"Ligne de regroupement probable (sous-total de {len(children)} article(s) "
+                                 f"{head.sku}…) : {', '.join(details)}")
+    return groups
 
 
 def _build_items(
@@ -806,12 +956,16 @@ def _build_items(
         qty_line = next((ln for ln in extra if any(_numeric(ln, f, columns, set()) for f in NUMERIC_FIELDS if f in fields)), None)
         desc_lines = ordered[: ordered.index(qty_line)] if qty_line in ordered else ordered
     desc: list[str] = []
+    numeric_cols = [c for c in columns if c.field in NUMERIC_FIELDS]
+    text_cols = [c for c in columns if c.field not in NUMERIC_FIELDS]
     for ln in desc_lines:
         if ln in grid_lines:  # « Produits: 21  Taille: … » n'est pas de la désignation
             continue
         # sur la ligne article, la désignation déborde souvent sous l'en-tête Référence ; pas sur les lignes de suite
         ref_cols = sku_cols if len(sku_cols) > 1 else ([sku_col] if sku_col is not None else [])
         zones = [*desc_cols, *(ref_cols if ln is anchor or not desc_cols else [])]
+        last: Optional[Word] = None  # dernier mot de désignation de la ligne
+        gap = OVERFLOW_GAP * sum(w.x1 - w.x0 for w in ln.words) / max(sum(len(w.text) for w in ln.words), 1)
         for w in ln.words:
             if id(w) in used:
                 continue
@@ -819,14 +973,29 @@ def _build_items(
                 item.barcode = item.barcode or w.text
             elif any(z.holds(w) for z in zones):
                 desc.append(w.text)
+                last = w
+            elif (desc_cols and last is not None and parse_amount(w.text) is None and w.x0 - last.x1 <= gap
+                  and any(c.holds(w) for c in numeric_cols) and not any(c.holds(w) for c in text_cols)):
+                # désignation qui déborde sous l'en-tête d'une colonne CHIFFRÉE (« … Black / Natural » sous « Qty ») : un mot
+                # de texte collé au précédent n'est jamais une quantité ni un prix (une colonne de texte, elle, garde ses mots)
+                desc.append(w.text)
+                last = w
     item.description = " ".join(desc)
+    if opts.size_pattern and not pairs and not item.size:
+        # taille écrite dans la désignation (motif choisi dans le modèle) : lue, puis retirée du nom ; jamais devinée
+        size, name, problem = size_from_text(item.description, opts.size_pattern)
+        if size:
+            item.size, item.description = size, name
+        elif problem:
+            item.warnings.append(problem)
 
     tol = lambda total: max(0.05, 0.005 * abs(total))  # noqa: E731
     if item.unit_price_net is None and item.unit_price_gross is not None:  # un seul prix d'achat sur la facture
         item.unit_price_net = item.unit_price_gross
         if item.qty and item.total is not None and abs(item.qty * item.unit_price_gross - item.total) > tol(item.total):
             item.unit_price_net = round(item.total / item.qty, 2)  # remise appliquée : coût réel = Total / Qté
-    cells_row = {c.label: " ".join(w.text for w in anchor.words if c.holds(w)) for c in columns}
+    owner = {id(w): column_of(columns, w) for w in anchor.words}  # un mot = une seule colonne (texte jamais sous Qté)
+    cells_row = {c.label: " ".join(w.text for w in anchor.words if owner[id(w)] is c) for c in columns}
     if pairs:
         cells_row["→ Tailles lues"] = ", ".join(f"{decode_size(code)} ×{q}" for code, q, _ in pairs)
     trace.cells.append(cells_row)

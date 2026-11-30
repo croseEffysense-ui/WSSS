@@ -12,10 +12,10 @@ from .analysis import METHOD_TAIL, METHOD_TEMPLATE, Analysis
 from .formats import TABLE_FIELDS
 from .identifiers import identifier_suggestions  # noqa: F401 - conservé ici pour les appels existants
 from .models import items_to_df
-from .table_parser import ROLE_CONT, ROLE_FOOTER, ROLE_HEADER, ROLE_IGNORED, ROLE_ITEM, ROLE_OUTSIDE
+from .table_parser import ROLE_CONT, ROLE_FOOTER, ROLE_GROUP, ROLE_HEADER, ROLE_IGNORED, ROLE_ITEM, ROLE_OUTSIDE
 
 ROLE_ICONS = {
-    ROLE_HEADER: "🟨", ROLE_ITEM: "🟩", ROLE_CONT: "🟦", ROLE_FOOTER: "🟥", ROLE_IGNORED: "▫️", ROLE_OUTSIDE: "⬜",
+    ROLE_HEADER: "🟨", ROLE_ITEM: "🟩", ROLE_CONT: "🟦", ROLE_FOOTER: "🟥", ROLE_IGNORED: "▫️", ROLE_OUTSIDE: "⬜", ROLE_GROUP: "🟪",
 }
 
 

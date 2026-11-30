@@ -22,6 +22,19 @@ class ModelCheck:
     suggestion: Optional[str] = None  # modèle vers lequel proposer de basculer
 
 
+def _better_version(choice: str, templates: dict[str, dict], analysis: Analysis, chosen) -> Optional[str]:
+    """Autre version du même fournisseur qui lit nettement mieux ce PDF (plus de lignes sans alerte) ; None sinon."""
+    supplier = (templates.get(choice) or {}).get("supplier", choice)
+    siblings = [c for c in analysis.candidates if c.name != choice and c.method == METHOD_TEMPLATE
+                and (templates.get(c.name) or {}).get("supplier") == supplier and c.supplier_match and c.ok > chosen.ok]
+    return max(siblings, key=lambda c: c.score).name if siblings else None
+
+
+def better_text(analysis: Analysis, better: str, chosen) -> str:
+    other = next(c for c in analysis.candidates if c.name == better)
+    return f"{other.ok} ligne(s) sans alerte au lieu de {chosen.ok}"
+
+
 def check_model(choice: str, templates: dict[str, dict], analysis: Analysis) -> ModelCheck:
     """Compare le modèle choisi à ce que la détection automatique trouve dans le même PDF."""
     if not analysis.candidates:
@@ -29,7 +42,16 @@ def check_model(choice: str, templates: dict[str, dict], analysis: Analysis) -> 
     match = str((templates.get(choice) or {}).get("match") or "").strip()
     chosen = next((c for c in analysis.candidates if c.name == choice), None)
     if match and chosen is not None and chosen.supplier_match:
-        return ModelCheck(LEVEL_SUCCESS, f"🛡️ Contrôle OK : n° de TVA « {match} » trouvé dans le PDF, c'est bien une facture **{choice}**.")
+        better = _better_version(choice, templates, analysis, chosen)
+        if better is not None:
+            return ModelCheck(
+                LEVEL_WARNING,
+                f"⚠️ C'est bien une facture **{templates[choice].get('supplier', choice)}**, mais la version "
+                f"v{templates[better].get('version', 1)} du modèle la lit mieux ({better_text(analysis, better, chosen)}).",
+                better,
+            )
+        supplier = (templates.get(choice) or {}).get("supplier", choice)  # « Carhartt WIP · v1 » -> « Carhartt WIP »
+        return ModelCheck(LEVEL_SUCCESS, f"🛡️ Contrôle OK : n° de TVA « {match} » trouvé dans le PDF, c'est bien une facture **{supplier}**.")
 
     # Avec un n° de TVA : seul un AUTRE fournisseur reconnu par son n° de TVA est proposé.
     # Sans n° de TVA : comparaison avec la lecture retenue par la détection automatique (hors lecture générique des tableaux).

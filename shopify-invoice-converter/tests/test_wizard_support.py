@@ -92,14 +92,14 @@ def test_other_invoice_check_passes_for_same_supplier_and_blocks_another_one():
     from converter.config import load_formats
     from converter.quality import quality_report
     from converter.template_builder import evaluate_pdf
-    if not ((INVOICES / "Santa Cruz.pdf").exists() and (INVOICES / "VPM.pdf").exists()):
+    if not ((INVOICES / "Santa Cruz.pdf").exists() and (INVOICES / "VPM V1.pdf").exists()):
         pytest.skip("factures absentes")
     _, templates, _ = load_formats()
     tpl = templates["Santa Cruz (Shiner)"]
     same = evaluate_pdf((INVOICES / "Santa Cruz.pdf").read_bytes(), tpl["table"], {}, tpl["match"])
     r = quality_report(same.analysis, printed_total=same.total.value, match=tpl["match"], name="X", own=OWN)
     assert r.can_save and len(same.items) == EXPECTED["Santa Cruz"][0]
-    other = evaluate_pdf((INVOICES / "VPM.pdf").read_bytes(), tpl["table"], {}, tpl["match"])
+    other = evaluate_pdf((INVOICES / "VPM V1.pdf").read_bytes(), tpl["table"], {}, tpl["match"])
     r = quality_report(other.analysis, printed_total=other.total.value if other.total else None, match=tpl["match"], name="X", own=OWN)
     assert not r.can_save  # facture d'un autre fournisseur : n° de TVA absent (et lecture incohérente)
 

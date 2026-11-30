@@ -87,6 +87,12 @@ Limite : les PDF scannés (images sans texte) demandent un OCR préalable.
 - `ignore_lines` : textes des lignes du tableau à ignorer (mots entiers) ; `page_break_labels` : lignes de report de page (« À reporter ») qui ne ferment pas le tableau ;
 - `total_label` / `units_label` : libellés du total HT et du total d'unités imprimés (contrôles avant enregistrement) ; `reference` : lignes, unités et total de la facture exemple.
 
+**Versions d'un modèle** : quand un fournisseur change la présentation de ses factures, on ajoute une **nouvelle version** de son modèle au lieu de le remplacer ; l'ancienne reste utilisable pour ses anciennes factures.
+- Création : « ✏️ Modifier ce modèle avec cette facture », puis à l'écran 6 « Nouvelle version vN » (choix par défaut) avec un libellé facultatif (« factures depuis mars 2026 »). « Corriger la version vN » remplace la version, pour une erreur de lecture. Avec « ➕ Créer un nouveau modèle », un nom déjà enregistré demande le même choix (jamais de remplacement en silence). Marque, type, tailles et logo sont repris de la version précédente.
+- Utilisation : une seule carte par fournisseur sur l'accueil (« (2 versions) »). Sous son nom, « Version du modèle » : **Automatique** par défaut (la version qui lit le mieux la facture ; à égalité, la plus récente), ou une version précise. Une ligne indique la version qui a lu la facture ; si une version imposée lit moins bien qu'une autre, une alerte propose « 🔁 Utiliser la version vN » (sans bloquer). La détection automatique teste aussi toutes les versions.
+- Archivage : « 🗂️ Archiver une version » la masque (accueil, sélecteur, détection) sans la supprimer ; pour la rétablir, Paramètres → Modèles de facture, colonne « Archivée » = non. La suppression définitive se fait dans le Google Sheet.
+- Google Sheets : une ligne par version dans `supplier_formats`, même `name`, colonnes facultatives `version` (vide = 1 ; la plus haute non archivée est la version actuelle), `version_label`, `created` (date de création) et `archived` (`oui`). Deux lignes avec le même nom et le même n° de version sont signalées et la seconde est ignorée.
+
 Dans Google Sheets : onglet `supplier_formats` (colonnes `name`, `columns`, `notes`) ; `columns` est une liste séparée par des virgules, p. ex. `Qté, PU Net, Total` (variantes acceptées : `qty`, `quantité`, `pu ht`, `prix public`…).
 
 ## Paramètres ⚙️

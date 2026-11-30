@@ -102,6 +102,32 @@
       },
       "match": "FR55403419393",
       "notes": "V7 Distribution (Boissy-Saint-Léger) : plusieurs marques lues dans la désignation. Identifiant = n° de TVA de V7 (coupé sur 2 lignes dans le PDF : retrouvé par le SIREN 403 419 393)"
+    },
+    {
+      "name": "VPM",
+      "table": {
+        "sku": "SKU",
+        "description": "Description",
+        "qty": "Qty",
+        "unit_price_gross": "Price",
+        "total": "Total"
+      },
+      "match": "FR30983268830",
+      "size_system": "US",
+      "size_chart": "Chaussures",
+      "default_type": "shoes",
+      "total_label": "Subtotal (EUR)",
+      "size_pattern": "letter_code",
+      "reference": {
+        "lines": 40,
+        "units": 52,
+        "total": 2820.0
+      },
+      "version": 2,
+      "version_label": "VPM V2",
+      "created": "2026-11-30",
+      "notes": "SKU dans la désignation (« SKU: F11000410 ») ; pointures codées M08 = 8. Marque non écrite sur la facture : à compléter si besoin.",
+      "logo": "vpm.png"
     }
   ]
 }

@@ -195,10 +195,12 @@ def test_formats_from_doc_splits_kinds_and_upsert():
     profiles, templates, problems = formats_from_doc(doc)
     assert profiles == {"Simple": ["qty", "total"]}
     assert templates == {"Adidas": {"table": {"sku": "Article", "qty": "Quantité"}, "match": "adidas", "size_system": "",
-                                    "size_chart": "", "default_vendor": "", "default_type": ""}}
+                                    "size_chart": "", "default_vendor": "", "default_type": "", "supplier": "Adidas",
+                                    "version": 1}}
     assert len(problems) == 1 and "Cassé" in problems[0]
     new = upsert_template(doc, "adidas", {"sku": "Réf", "qty": "Qté"}, "adidas France")
-    assert [f["name"] for f in new["formats"]] == ["Simple", "Cassé", "adidas"] and new["formats"][-1]["match"] == "adidas France"
+    # remplacé à sa place (même fournisseur, même version) : l'ordre des cartes de l'accueil ne change pas
+    assert [f["name"] for f in new["formats"]] == ["Simple", "adidas", "Cassé"] and new["formats"][1]["match"] == "adidas France"
 
 
 def test_shipped_adidas_and_encore_templates_are_valid():
@@ -217,9 +219,10 @@ def test_sheets_template_row_and_old_three_column_sheet():
     assert next(f for f in doc["formats"] if f["name"] == "Adidas")["table"]["qty"] == "Quantité Totale"
     assert gw.sheets["supplier_formats"][0] == ["name", "columns", "notes", "match", "table", "size_system", "size_chart",
                                                 "default_vendor", "default_type", "logo", "size_layout", "sku_prefix",
-                                                "decimal", "total_label", "units_label", "item_layout", "ignore_lines", "page_break_labels",
-                                                "reference"]
-    encore = next(f for f in doc["formats"] if f["name"] == "Encore")
+                                                "decimal", "total_label", "units_label", "item_layout", "size_pattern",
+                                                "ignore_lines", "page_break_labels", "forced_checks",
+                                                "reference", "version", "version_label", "created", "archived"]
+    encore =next(f for f in doc["formats"] if f["name"] == "Encore")
     assert (encore["size_system"], encore["size_chart"]) == ("US", "Chaussures")
     gw.sheets["supplier_formats"] = [["name", "columns", "notes"], ["Vans", "Qté, Total", ""]]  # Sheet créé avant la mise à jour
     store.refresh()
