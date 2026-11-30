@@ -13,6 +13,7 @@ from converter.analysis import AUTO, METHOD_TEMPLATE, Analysis, analyze
 from converter.config import (
     CONFIG_DIR, LOGO_DIR, config_health, get_store, load_formats, load_json, save_json, set_store, template_columns,
 )
+from converter.breakdown import TypeCount, type_breakdown
 from converter.config_ui import render_business_config
 from converter.debug_ui import render_debug, render_supplier_section
 from converter.template_wizard_ui import WizardPdf, render_wizard, start_wizard
@@ -33,6 +34,8 @@ SIZES_FROM_FORMAT = "Selon le format fournisseur"
 SIZES_FR = "FR / EU (aucune conversion)"
 NO_CHART = "—"
 GRID_COLUMNS = 5  # cases par ligne sur la page d'accueil
+TYPE_GRID_COLUMNS = 5  # cartes par ligne dans la répartition par type (étape 2)
+TYPE_CHART_MIN = 3  # graphique de la répartition proposé à partir de ce nombre de types
 
 PREVIEW_COLUMNS = [
     "Title", "URL handle", "Vendor", "Type", "Tags", "SKU", "Barcode",
@@ -435,6 +438,37 @@ def _preloaded() -> _PreloadedPdf | None:
     return _PreloadedPdf(ss.preloaded_pdf) if ss.get("preloaded_pdf") else None
 
 
+def _euros(amount: float) -> str:
+    return f"{amount:,.2f} €".replace(",", " ")
+
+
+def render_type_breakdown(rows: list[TypeCount], units: int) -> None:
+    """Étape 2 : une carte par type présent dans la facture (calcul dans converter/breakdown.py)."""
+    if not rows:
+        return
+    total = sum(r.units for r in rows)
+    check = f"✅ somme = {total} unités" if total == units else f"❌ somme = {total} unités ≠ {units}"
+    st.markdown(f"**Répartition par type** · {len(rows)} type(s) · {check}")
+    for start in range(0, len(rows), TYPE_GRID_COLUMNS):
+        cols = st.columns(TYPE_GRID_COLUMNS)  # cases vides en fin de ligne : largeur des cartes constante
+        for col, r in zip(cols, rows[start : start + TYPE_GRID_COLUMNS]):
+            # Non reconnu en rouge ; reconnu sans Type Shopify en gris (déjà détaillé dans les alertes)
+            delta = "à configurer" if r.unknown else ("Type Shopify vide" if r.shopify_type_missing else None)
+            with col, st.container(border=True):
+                st.metric(f"{r.icon} {r.label}", r.units, delta=delta, delta_color="inverse" if r.unknown else "off",
+                          delta_arrow="off")
+                st.caption(f"{r.refs} réf. · {_euros(r.value)}")
+    if rows[0].unknown:
+        st.caption(
+            f"{rows[0].icon} {rows[0].refs} référence(s) sans type : ajoutez un mot-clé de leur désignation dans "
+            "Paramètres ⚙️ → Configuration application → « 2 · Types de produit »."
+        )
+    if len(rows) >= TYPE_CHART_MIN:
+        with st.expander("📊 Graphique de la répartition"):
+            st.bar_chart({"Type": [f"{r.icon} {r.label}" for r in rows], "Unités": [r.units for r in rows]},
+                         x="Type", y="Unités", horizontal=True, sort="-Unités")
+
+
 def render_convert(choice: str) -> None:
     pdf = st.file_uploader("Facture / BL fournisseur (PDF)", type=["pdf"], key="invoice") or _preloaded()
     if not pdf:
@@ -523,16 +557,19 @@ def render_convert(choice: str) -> None:
 
     issues = [{"SKU": p.sku, "Alerte": w} for p in products for w in p.warnings]
     units, declared = sum(p.qty for p in products), analysis.declared_units
+    st.markdown("**Vue d'ensemble**")
     m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Lignes lues", len(products))
-    m2.metric("Produits Shopify", df["URL handle"].nunique())
+    m1.metric("Lignes lues", len(products), border=True)
+    m2.metric("Produits Shopify", df["URL handle"].nunique(), border=True)
     m3.metric(
         "Unités", units,
         delta=None if declared is None else ("= facture" if declared == units else f"facture : {declared}"),
         delta_color="off" if declared in (None, units) else "inverse",
+        border=True,
     )
-    m4.metric("Valeur d'achat", f"{sum((p.cost or 0) * p.qty for p in products):,.2f} €".replace(",", " "))
-    m5.metric("Alertes", len(issues), delta="à vérifier" if issues else "aucune", delta_color="inverse" if issues else "off")
+    m4.metric("Valeur d'achat", _euros(sum((p.cost or 0) * p.qty for p in products)), border=True)
+    m5.metric("Alertes", len(issues), delta="à vérifier" if issues else "aucune", delta_color="inverse" if issues else "off",
+              border=True)
 
     if declared is None:
         st.caption(f"🔢 Total d'unités de la facture non trouvé dans le PDF : vérifiez à la main qu'il vaut {units}.")
@@ -540,6 +577,8 @@ def render_convert(choice: str) -> None:
         st.success(f"🔢 Total d'unités rapproché : {units} lues = {declared} annoncées par la facture.")
     else:
         st.error(f"🔢 Écart de quantité : {units} unités lues, la facture en annonce {declared}. Vérifiez les lignes.")
+
+    render_type_breakdown(type_breakdown(products, rules.get("product_types", [])), units)
 
     if issues:
         grouped: dict[str, list[str]] = {}
