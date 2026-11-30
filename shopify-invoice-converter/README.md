@@ -51,16 +51,16 @@ La **détection automatique** essaie, dans cet ordre de préférence :
 2. la **lecture automatique du tableau** : l'en-tête (« Quantité », « Prix Net », « Montant HT »…, même sur 2-3 lignes) est reconnu, et chaque nombre est rangé sous l'en-tête le plus proche. Elle fonctionne quel que soit le nombre de colonnes : les colonnes inutiles (Remise, TVA, Taille…) sont ignorées. Sans colonne de prix net mais avec une remise, le PU Net est calculé à partir de Total ÷ Qté. Une colonne **« Taille / Quantité »** (`3913 / 1  40 / 1  42 / 2…`, éventuellement sur plusieurs lignes) donne **une ligne par taille** : variante Shopify « Taille », SKU `LC1068-3913`, pointures Adidas décodées (`3913` = 39 1/3, `4223` = 42 2/3), avec une alerte si la somme des tailles ne correspond pas à la Qté totale ;
 3. les formats **« colonnes de fin de ligne »** ci-dessous.
 
-**🐞 Mode debug** (Paramètres ⚙️ → Général) : sous le PDF déposé, on voit les méthodes testées, les colonnes détectées, le rôle de chaque ligne (en-tête, article, suite, pied, ignorée) et pourquoi, le texte brut et les coordonnées des mots.
+**🐞 Mode debug** (Paramètres Shopify → Avancé) : sous le PDF déposé, on voit les méthodes testées, les colonnes détectées, le rôle de chaque ligne (en-tête, article, suite, pied, ignorée) et pourquoi, le texte brut et les coordonnées des mots.
 
 **Modèle fournisseur** : après chaque dépôt, un bandeau 🏷️ indique le modèle fournisseur utilisé (et le texte qui l'a fait reconnaître), ou qu'aucun modèle ne correspond. Juste dessous, **➕ Créer un modèle fournisseur à partir de ce PDF** (ou **✏️ Modifier le modèle**) permet de choisir la ligne d'en-tête, d'associer chaque information à une colonne, de vérifier l'aperçu, de choisir l'identifiant parmi les n° de TVA / domaines e-mail trouvés dans le PDF, puis d'enregistrer.
 
 Les factures **sans colonne Qté** dont les quantités sont dans une grille sous chaque article (`Taille: 5 5.5 6…` puis `Quantité: 2 2 1…`, ex. Encore) sont lues aussi : chaque quantité est associée à la taille au-dessus d'elle, une ligne par taille (les quantités 0 sont ignorées). Dans un modèle, la description peut réunir plusieurs colonnes : `Description = Produit + Couleur`.
 
-**Tailles US → FR** : les tailles étrangères sont converties en tailles françaises dans le CSV (Option « Taille »), à l'aide de tableaux de correspondance modifiables dans **Paramètres ⚙️ → Configuration application → Tailles (US → FR)** (`config/size_conversions.json`, onglet Sheets `size_conversions`). Chaque **type de produit** désigne son tableau (colonne « Tableau de tailles » : chaussures, pantalons W30 → 40, vêtements, casquettes 7 1/8 → 57…). Un **modèle fournisseur** indique le système de ses factures (`size_system` = US/UK, vide = déjà FR/EU) et un tableau par défaut (`size_chart`) quand le type n'est pas reconnu. À l'étape 2, « Tailles du document » permet de forcer le système. Une taille écrite « US 9 » est toujours convertie ; S, M, L… jamais. Une taille absente du tableau reste inchangée avec une alerte. Les barèmes fournis sont des valeurs courantes, à vérifier pour vos marques.
+**Tailles US → FR** : les tailles étrangères sont converties en tailles françaises dans le CSV (Option « Taille »), à l'aide de tableaux de correspondance modifiables dans **Paramètres Shopify → Données métier → Tailles (US → FR)** (`config/size_conversions.json`, onglet Sheets `size_conversions`). Chaque **type de produit** désigne son tableau (colonne « Tableau de tailles » : chaussures, pantalons W30 → 40, vêtements, casquettes 7 1/8 → 57…). Un **modèle fournisseur** indique le système de ses factures (`size_system` = US/UK, vide = déjà FR/EU) et un tableau par défaut (`size_chart`) quand le type n'est pas reconnu. À l'étape 2, « Tailles du document » permet de forcer le système. Une taille écrite « US 9 » est toujours convertie ; S, M, L… jamais. Une taille absente du tableau reste inchangée avec une alerte. Les barèmes fournis sont des valeurs courantes, à vérifier pour vos marques.
 
 ## Règles du CSV (prompt « Shopify Product CSV »)
-- **Rien n'est inventé** : sans prix public TTC sur la facture, le prix de vente reste **vide** (le calcul coût × coefficient × TVA n'est fait que si vous l'activez dans Paramètres ⚙️ → Général). SKU et code-barres sont recopiés **à l'identique** ; toutes les tailles d'un produit partagent le même SKU.
+- **Rien n'est inventé** : sans prix public TTC sur la facture, le prix de vente reste **vide** (le calcul coût × coefficient × TVA n'est fait que si vous l'activez dans Paramètres Shopify → Réglages de conversion). SKU et code-barres sont recopiés **à l'identique** ; toutes les tailles d'un produit partagent le même SKU.
 - **Titre** : `Marque Type - Nom - Couleur` (largeur pour les boards, `Dureté - Diamètre` pour les roues). Les mots-clés du type sont retirés du nom, sauf ceux précédés de `+` (noms de modèles : `+stan smith`, `+half cab`) ; les mots de l'onglet « 4b · Mots retirés des titres » (`(EU)`, `ADULT`…) aussi. Les couleurs peuvent faire plusieurs mots (« Black Dirty Wash »).
 - **Variantes** : taille (2M → M, S/M gardé, pointures codées M08 → 8), largeur de board au 1/8 de pouce (8.06 → 8, 8.375), dureté + diamètre. Handle et noms d'option répétés sur chaque ligne ; même SKU + même variante = quantités additionnées.
 - **Status** `active`, inventaire suivi (`shopify`, `DENY`, `manual`), poids 0,5 kg (board 1 kg), pas de publication sur la boutique en ligne.
@@ -75,7 +75,7 @@ Limite : les PDF scannés (images sans texte) demandent un OCR préalable.
 
 **Colonnes de fin de ligne** : un format décrit les colonnes chiffrées de la fin d'une ligne article, **de gauche à droite** (jusqu'à 5 : Qté, PU HT (brut), PU Net, Total, Prix public TTC ; la Qté est obligatoire).
 
-**Paramètres ⚙️ → Configuration application → Modèles de facture** : ajoutez une ligne par fournisseur (nom + *Colonne 1…5*), modifiez ou supprimez-en, puis **💾 Enregistrer**. Les formats enregistrés forment la grille de l'accueil (dans l'ordre de la config) et alimentent la détection automatique. Les 4 formats fournis sont des exemples : renommez-les au nom de vos fournisseurs.
+**Paramètres Shopify → Données métier → Modèles de facture** : ajoutez une ligne par fournisseur (nom + *Colonne 1…5*), modifiez ou supprimez-en, puis **💾 Enregistrer**. Les formats enregistrés forment la grille de l'accueil (dans l'ordre de la config) et alimentent la détection automatique. Les 4 formats fournis sont des exemples : renommez-les au nom de vos fournisseurs.
 
 **Logo** : champ facultatif `logo` de chaque format (colonne `logo` de l'onglet `supplier_formats`) = nom du fichier dans `assets/logos/` (.png, .jpg, .webp). Vide ou absent : le fichier nommé d'après le fournisseur (`Santa Cruz (Shiner)` → `santa-cruz-shiner.jpg`), sinon une pastille avec ses initiales. Les logos sont recadrés automatiquement au même format.
 
@@ -90,17 +90,20 @@ Limite : les PDF scannés (images sans texte) demandent un OCR préalable.
 **Versions d'un modèle** : quand un fournisseur change la présentation de ses factures, on ajoute une **nouvelle version** de son modèle au lieu de le remplacer ; l'ancienne reste utilisable pour ses anciennes factures.
 - Création : « ✏️ Modifier ce modèle avec cette facture », puis à l'écran 6 « Nouvelle version vN » (choix par défaut) avec un libellé facultatif (« factures depuis mars 2026 »). « Corriger la version vN » remplace la version, pour une erreur de lecture. Avec « ➕ Créer un nouveau modèle », un nom déjà enregistré demande le même choix (jamais de remplacement en silence). Marque, type, tailles et logo sont repris de la version précédente.
 - Utilisation : une seule carte par fournisseur sur l'accueil (« (2 versions) »). Sous son nom, « Version du modèle » : **Automatique** par défaut (la version qui lit le mieux la facture ; à égalité, la plus récente), ou une version précise. Une ligne indique la version qui a lu la facture ; si une version imposée lit moins bien qu'une autre, une alerte propose « 🔁 Utiliser la version vN » (sans bloquer). La détection automatique teste aussi toutes les versions.
-- Archivage : « 🗂️ Archiver une version » la masque (accueil, sélecteur, détection) sans la supprimer ; pour la rétablir, Paramètres → Modèles de facture, colonne « Archivée » = non. La suppression définitive se fait dans le Google Sheet.
+- Archivage : « 🗂️ Archiver une version » la masque (accueil, sélecteur, détection) sans la supprimer ; pour la rétablir, Paramètres Shopify → Données métier → Modèles de facture, colonne « Archivée » = non. La suppression définitive se fait dans le Google Sheet.
 - Google Sheets : une ligne par version dans `supplier_formats`, même `name`, colonnes facultatives `version` (vide = 1 ; la plus haute non archivée est la version actuelle), `version_label`, `created` (date de création) et `archived` (`oui`). Deux lignes avec le même nom et le même n° de version sont signalées et la seconde est ignorée.
 
 Dans Google Sheets : onglet `supplier_formats` (colonnes `name`, `columns`, `notes`) ; `columns` est une liste séparée par des virgules, p. ex. `Qté, PU Net, Total` (variantes acceptées : `qty`, `quantité`, `pu ht`, `prix public`…).
 
-## Paramètres ⚙️
-Bouton **Paramètres ⚙️** en haut à droite de l'accueil, au-dessus de l'aide ❓. Quatre onglets :
-- **⚙️ Général** : 🐞 mode debug, 💶 prix de vente de secours (coefficient, TVA), 🧩 template Shopify personnalisé. Ces réglages sont conservés pendant la session et s'appliquent à la fermeture de la fenêtre.
-- **📋 Diagnostic configuration** : la liste des points de configuration à compléter (Product Types manquants, collections vides, formats invalides, tableaux de tailles introuvables…). La barre latérale n'en affiche plus que le nombre.
-- **📚 Base de donnée Sheet** : état de la connexion Google Sheets (ouvrir, recharger, réessayer), diagnostic pas à pas et journal d'exécution.
-- **🧾 Configuration application** : consultation, ajout et suppression d'éléments (modèles de facture, marques, couleurs, types de produit, tailles, mapping Product Type, collections), validation avant sauvegarde, vue et export du JSON brut. Les fichiers `config/*.json` sont réécrits : pensez à les committer.
+## Navigation et ⚙️ Paramètres Shopify
+L'accueil propose deux entrées : **🧾 Analyser une facture** (grille des modèles → assistant ou analyse → CSV) et **⚙️ Paramètres Shopify**. Un fil d'Ariane et le bouton **🏠 Accueil** sont présents sur chaque page ; « ← Changer de modèle » ramène à la grille. Le modèle ouvert et le PDF déposé sont conservés quand on passe par l'accueil ou les Paramètres (les corrections non téléchargées des tableaux, elles, sont réinitialisées).
+
+La page **Paramètres Shopify** a un menu de sections à gauche ; elle reste accessible même si la configuration est invalide, pour la corriger :
+- **🗂️ Données métier** : consultation, ajout et suppression d'éléments (aide, modèles de facture, marques, types de produit, tailles, couleurs, mots retirés, Type Shopify, collections), validation avant sauvegarde. Les fichiers `config/*.json` sont réécrits : pensez à les committer.
+- **💶 Réglages de conversion** : prix de vente de secours (coefficient, TVA), 🧩 template Shopify personnalisé. Conservés pendant la session.
+- **📋 Santé de la configuration** : la liste des points de configuration à compléter (Product Types manquants, collections vides, formats invalides, tableaux de tailles introuvables…) ; leur nombre apparaît dans le menu et sur l'accueil.
+- **📚 Base de données Google Sheet** : état de la connexion Google Sheets (ouvrir, recharger, réessayer), diagnostic pas à pas et journal d'exécution.
+- **🛠️ Avancé** : 🐞 mode debug, vue et export du JSON brut.
 
 ## Stocker la configuration dans Google Sheets (optionnel)
 
@@ -123,12 +126,12 @@ Par défaut la config vit dans `config/*.json`. Pour la partager en équipe et l
 | `collections_by_type` | `type_key`, `collection` | Type → collection |
 | `supplier_formats` | `name`, `columns`, `notes` (+ `match`, `table` pour les modèles par en-têtes, ajoutées automatiquement à l'enregistrement) | Formats de factures par fournisseur |
 
-Vous pouvez éditer **dans le Sheet** (nouvelles lignes, suppression, modification ; l'ordre des colonnes est libre, ne renommez pas les en-têtes) **ou dans l'app** (Paramètres ⚙️ → Configuration application). L'app relit le Sheet toutes les ~30 s, ou immédiatement via **🔄 Recharger**.
+Vous pouvez éditer **dans le Sheet** (nouvelles lignes, suppression, modification ; l'ordre des colonnes est libre, ne renommez pas les en-têtes) **ou dans l'app** (Paramètres Shopify → Données métier). L'app relit le Sheet toutes les ~30 s, ou immédiatement via **🔄 Recharger**.
 `CONFIG_BACKEND=json` force le mode local. Si Google Sheets est configuré mais inaccessible, l'app affiche l'erreur et bascule sur les JSON locaux.
 
 ## Dépannage de la connexion Google Sheets
 
-Ouvrez **Paramètres ⚙️ → 📚 Base de donnée Sheet** puis **▶️ Lancer le diagnostic** : l'application teste chaque maillon dans l'ordre et désigne **le premier blocage** avec une piste de résolution.
+Ouvrez **Paramètres Shopify → 📚 Base de données Google Sheet** puis **▶️ Lancer le diagnostic** : l'application teste chaque maillon dans l'ordre et désigne **le premier blocage** avec une piste de résolution.
 
 | Étape testée | Panne typique détectée |
 |---|---|

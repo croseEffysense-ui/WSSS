@@ -194,7 +194,7 @@ def normalize_item(
     if not brand and default_vendor:
         brand = default_vendor
     elif not brand:
-        warnings.append(("Marque non reconnue : le champ Vendor sera vide. Ajoutez la marque dans Paramètres ⚙️ → Configuration application → « 1 · Marques » "
+        warnings.append(("Marque non reconnue : le champ Vendor sera vide. Ajoutez la marque dans Paramètres Shopify → Données métier → « 1 · Marques » "
                          "(onglet brands du Sheet), ou renseignez la « marque par défaut » du modèle fournisseur. Vous pouvez aussi la choisir à l'étape 3."))
 
     rule, remaining = detect_type(remaining, rules["product_types"])
@@ -287,7 +287,7 @@ def normalize_item(
     else:
         price = None
         warnings.append(("Prix de vente laissé vide : la facture n'indique pas de prix public TTC. Saisissez-le à l'étape 2 (colonne « Prix public TTC »), "
-                         "ou à l'étape 3 (colonne Price). Option : activer le prix calculé dans Paramètres."))
+                         "ou à l'étape 3 (colonne Price). Option : activer le prix calculé dans Paramètres Shopify → Réglages de conversion."))
 
     tags, tag_warnings = product_tags(type_key, brand, collections)
     warnings += tag_warnings

@@ -615,11 +615,11 @@ HELP_MD = """
 
 Sur chaque ligne de facture, l'application lit la **désignation** et la **découpe en morceaux** : chaque morceau
 reconnu va dans sa case du CSV Shopify, et **ce qui reste devient le nom du produit**.
-Les onglets suivants sont rangés **dans l'ordre où les morceaux sont reconnus**.
+Les sous-sections suivantes sont rangées **dans l'ordre où les morceaux sont reconnus**.
 
 **Exemple** — la facture dit : `Santa Cruz Screaming Hand Tee Black M`
 
-| Morceau | Reconnu grâce à l'onglet | Devient dans Shopify |
+| Morceau | Reconnu grâce à la sous-section | Devient dans Shopify |
 |---|---|---|
 | **Santa Cruz** | 1 · Marques | la marque (*Vendor*) |
 | **Tee** | 2 · Types de produit | le mot « T-Shirt » dans le titre, + sa catégorie (5) et sa collection (6) |
@@ -631,7 +631,7 @@ Les onglets suivants sont rangés **dans l'ordre où les morceaux sont reconnus*
 
 ---
 
-### Les onglets en une phrase
+### Les sous-sections en une phrase
 
 - **0 · Modèles de facture** — comment *lire le PDF* d'un fournisseur (quelle colonne contient la quantité, le prix…).
   Le plus simple : déposez une facture et utilisez « ➕ Créer un modèle fournisseur » sous le PDF.
@@ -667,7 +667,7 @@ Les onglets suivants sont rangés **dans l'ordre où les morceaux sont reconnus*
 4. **1 · Marques** et **4 · Couleurs** : complétez au fil des factures.
 5. **3 · Tailles** : vérifiez les correspondances de vos marques de chaussures.
 
-Pour savoir ce qui manque : l'onglet **📋 Diagnostic configuration**, et les **alertes ⚠️** de l'étape 2
+Pour savoir ce qui manque : la section **📋 Santé de la configuration**, et les **alertes ⚠️** de l'étape 2
 (« Marque non reconnue », « Type de produit non reconnu »…).
 
 ---
@@ -683,35 +683,51 @@ Pour savoir ce qui manque : l'onglet **📋 Diagnostic configuration**, et les *
 """
 
 
+# Sous-sections de « Données métier », dans l'ordre du traitement (une seule affichée à la fois)
+BUSINESS_SECTIONS = [
+    "❓ Aide", "0 · Modèles de facture", "1 · Marques", "2 · Types de produit", "3 · Tailles (US → FR)",
+    "4 · Couleurs", "4b · Mots retirés des titres", "5 · Type Shopify", "6 · Collections",
+]
+(S_HELP, S_FORMATS, S_BRANDS, S_TYPES, S_SIZES, S_COLORS, S_IGNORE, S_MAP, S_COLL) = BUSINESS_SECTIONS
+
+
+def _keep_business_section() -> None:
+    """Retient la sous-section choisie : elle survit au passage par une autre page."""
+    st.session_state["business_section"] = st.session_state["w_business_section"]
+
+
+@st.fragment  # les éditeurs se rechargent seuls (st.rerun(scope="fragment")), comme dans l'ancienne fenêtre
 def render_business_config() -> None:
-    """Consultation/édition des fichiers de config métier (affiché dans Paramètres ⚙️), dans l'ordre du traitement."""
-    t_help, t_formats, t_brands, t_types, t_sizes, t_colors, t_ignore, t_map, t_coll, t_raw = st.tabs(
-        ["❓ Aide", "0 · Modèles de facture", "1 · Marques", "2 · Types de produit", "3 · Tailles (US → FR)",
-         "4 · Couleurs", "4b · Mots retirés des titres", "5 · Type Shopify", "6 · Collections", "JSON brut"]
+    """Consultation/édition des fichiers de config métier (Paramètres Shopify → Données métier), dans l'ordre du traitement."""
+    # `default` : la sous-section retenue, reprise quand le widget a été oublié après un changement de page
+    section = st.segmented_control(
+        "Sous-section", BUSINESS_SECTIONS, default=st.session_state.get("business_section", S_HELP),
+        key="w_business_section", required=True, label_visibility="collapsed", on_change=_keep_business_section,
     )
-    with t_ignore:
+    st.divider()
+    if section == S_IGNORE:
         _list_editor(
             "Mots retirés", "product_rules.json", "title_ignore", "Mot",
             intro="Mots ou expressions **sans intérêt** retirés des désignations avant de fabriquer le titre "
             "(ex. « (EU) », « ADULT »). Retirés partout, même collés à un autre mot : « T-Shirt(EU) ».",
             column_title="Mot ou expression à retirer des titres",
         )
-    with t_help:
+    if section == S_HELP:
         st.markdown(HELP_MD)
-    with t_formats:
+    if section == S_FORMATS:
         _formats_tab()
-    with t_brands:
+    if section == S_BRANDS:
         _list_editor(
             "Marques", "product_rules.json", "brands", "Marque",
             intro="Si une de ces marques est trouvée dans la désignation, elle devient le **Vendor** du produit et le début "
             "du titre. Écrivez-la comme dans Shopify ; les majuscules de la facture n'ont pas d'importance.",
             column_title="Marque (telle qu'affichée dans Shopify)",
         )
-    with t_types:
+    if section == S_TYPES:
         _types_tab()
-    with t_sizes:
+    if section == S_SIZES:
         _sizes_tab()
-    with t_colors:
+    if section == S_COLORS:
         _list_editor(
             "Couleurs", "product_rules.json", "colors", "Couleur",
             intro="Si une de ces couleurs est trouvée dans la désignation, elle est placée à la **fin du titre** (« … - Black »). "
@@ -719,16 +735,10 @@ def render_business_config() -> None:
             "Écrivez-les comme vous voulez les voir dans le titre.",
             column_title="Couleur (un mot ou une expression)",
         )
-    with t_map:
+    if section == S_MAP:
         _mapping_tab()
-    with t_coll:
+    if section == S_COLL:
         _collections_tab()
-    with t_raw:
-        name = st.selectbox("Fichier", ["product_rules.json", "product_type_mapping.json", "collections.json", DOC_FORMATS, DOC_SIZES])
-        alpha = st.toggle("🔤 Afficher les clés par ordre alphabétique", key="raw_sort", help="Affichage seulement : le fichier n'est pas modifié.")
-        text = json.dumps(load_json(name), ensure_ascii=False, indent=2, sort_keys=alpha)
-        st.code(text, language="json")
-        st.download_button("📥 Télécharger", text.encode("utf-8"), file_name=name, mime="application/json")
     store = get_store()
     if store.url:
         st.info(
@@ -742,3 +752,12 @@ def render_business_config() -> None:
             "sur un hébergement éphémère (ex. Streamlit Cloud) elles seraient perdues au redémarrage : "
             "connectez Google Sheets (voir README) ou téléchargez le JSON et committez-le."
         )
+
+
+def render_raw_json() -> None:
+    """Vue et export du JSON brut d'un fichier de config (Paramètres Shopify → Avancé)."""
+    name = st.selectbox("Fichier", ["product_rules.json", "product_type_mapping.json", "collections.json", DOC_FORMATS, DOC_SIZES])
+    alpha = st.toggle("🔤 Afficher les clés par ordre alphabétique", key="raw_sort", help="Affichage seulement : le fichier n'est pas modifié.")
+    text = json.dumps(load_json(name), ensure_ascii=False, indent=2, sort_keys=alpha)
+    st.code(text, language="json")
+    st.download_button("📥 Télécharger", text.encode("utf-8"), file_name=name, mime="application/json")

@@ -658,12 +658,12 @@ def _escape_hatch(w: dict, proposal: Optional[Proposal], ev: Optional[Evaluation
 
 # ----------------------------- Assistant -----------------------------
 def render_wizard(on_exit: Callable[[], None], on_use: Callable[[str, Optional[WizardPdf]], None]) -> None:
-    """Affiche l'assistant. `on_exit` : retour à l'accueil ; `on_use(nom, facture)` : ouvre le modèle avec cette facture."""
+    """Affiche l'assistant. `on_exit` : retour à la grille des modèles ; `on_use(nom, facture)` : ouvre le modèle avec cette facture."""
     w = _wiz()
     profiles, templates, _ = load_formats()
     c_title, c_back = st.columns([4, 1.4], vertical_alignment="center")
     c_title.subheader(f"✏️ Modifier le modèle « {w['edit']} »" if w.get("edit") else "➕ Créer un modèle de facture")
-    c_back.button("← Retour à l'accueil", width="stretch", on_click=on_exit, key="wiz-exit")
+    c_back.button("← Retour aux modèles", width="stretch", on_click=on_exit, key="wiz-exit")
 
     if w.get("saved"):
         version = w.get("saved_version", 1)
