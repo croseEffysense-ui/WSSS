@@ -119,7 +119,8 @@ def test_sheets_roundtrip_brand_collections_and_title_ignore():
     sheets = doc_to_sheets("collections.json", coll)
     assert sheets["collections_by_type"][1:] == [["tee", "A"], ["tee", "B"], ["cap", "A"]]
     assert sheets_to_doc("collections.json", sheets) == coll
-    rules = {"brands": ["X"], "colors": [], "product_types": [], "sized_numeric_kinds": ["apparel"], "title_ignore": ["(EU)"]}
+    rules = {"brands": ["X"], "colors": [], "product_types": [], "sized_numeric_kinds": ["apparel"], "own_identifiers": ["FR1"],
+             "title_ignore": ["(EU)"]}
     assert sheets_to_doc("product_rules.json", doc_to_sheets("product_rules.json", rules)) == rules
 
 

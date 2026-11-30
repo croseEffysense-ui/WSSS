@@ -1,26 +1,29 @@
-"""Interface Streamlit : conversion facture/BL -> CSV Shopify + rapprochement PO/BL."""
+"""Interface Streamlit : choix du modèle fournisseur puis conversion facture/BL -> CSV Shopify."""
 from __future__ import annotations
 
 import hashlib
 import logging
 import os
 from datetime import date
+from pathlib import Path
 
-import pandas as pd
 import streamlit as st
 
-from converter.analysis import AUTO, AUTO_TABLE, METHOD_TEMPLATE, Analysis, analyze
-from converter.config import CONFIG_DIR, config_health, get_store, load_formats, load_json, set_store, template_columns
+from converter.analysis import AUTO, METHOD_TEMPLATE, Analysis, analyze
+from converter.config import (
+    CONFIG_DIR, LOGO_DIR, config_health, get_store, load_formats, load_json, set_store, template_columns,
+)
 from converter.config_ui import render_business_config
 from converter.debug_ui import render_debug, render_supplier_section
+from converter.template_wizard_ui import WizardPdf, render_wizard, start_wizard
 from converter.diagnostics import secrets_toml_problem
 from converter.diagnostics_ui import render_diagnostics
 from converter.logs import setup_logging
-from converter.models import LineItem, df_to_items, items_to_df
+from converter.logos import logo_thumbnail, model_cards, resolve_logo, symbol_image
+from converter.model_check import ModelCheck, check_model
+from converter.models import df_to_items, items_to_df
 from converter.normalizer import normalize_item
-from converter.pdf_parser import PdfExtractionError
 from converter.preview_edit import DISABLED_COLUMNS, SELECT_COLUMNS, dropdown_options, from_editable, to_editable
-from converter.reconciliation import STATUS_OK, reconcile
 from converter.shopify_builder import build_dataframe
 from converter.sizes import DOC_SIZES, SIZE_SYSTEMS, chart_names, charts_from_doc
 from converter.storage import LocalJsonStore, StorageError, build_store
@@ -28,6 +31,7 @@ from converter.storage import LocalJsonStore, StorageError, build_store
 SIZES_FROM_FORMAT = "Selon le format fournisseur"
 SIZES_FR = "FR / EU (aucune conversion)"
 NO_CHART = "—"
+GRID_COLUMNS = 5  # cases par ligne sur la page d'accueil
 
 PREVIEW_COLUMNS = [
     "Title", "URL handle", "Vendor", "Type", "Tags", "SKU", "Barcode",
@@ -84,14 +88,6 @@ def _analyze(file_bytes: bytes, choice: str, profiles: dict[str, list[str]], tem
     return analyze(file_bytes, choice, profiles, templates)
 
 
-def _parse_document(file_bytes: bytes, choice: str) -> list[LineItem]:
-    """Lignes du document. Lève PdfExtractionError avec un message lisible."""
-    analysis = _analyze(file_bytes, choice, profiles, templates)
-    if analysis.error:
-        raise PdfExtractionError(analysis.error)
-    return analysis.items
-
-
 def _size_settings(chosen, key: str) -> tuple[str, str]:
     """(système des tailles du document, tableau par défaut) : d'après le modèle fournisseur, modifiables ici."""
     template = templates.get(chosen.name, {}) if chosen.method == METHOD_TEMPLATE else {}
@@ -119,11 +115,25 @@ def _size_settings(chosen, key: str) -> tuple[str, str]:
     return system, "" if chart == NO_CHART else chart
 
 
-def _guess_column(columns: list[str], keywords: tuple[str, ...], fallback: int) -> int:
-    for idx, col in enumerate(columns):
-        if any(k in str(col).lower() for k in keywords):
-            return idx
-    return min(fallback, len(columns) - 1)
+@st.cache_data(show_spinner=False)
+def _card_image(path: str, name: str, mtime: float) -> bytes:
+    """Miniature homogène d'un logo (ou pastille d'initiales), recalculée si le fichier change (`mtime`)."""
+    return logo_thumbnail(Path(path) if path else None, name)
+
+
+def _logo_image(name: str, logo: str) -> bytes:
+    """Logo du fournisseur au format des cartes ; pastille d'initiales si absent ou illisible."""
+    path = resolve_logo(logo, name, LOGO_DIR)
+    try:
+        mtime = path.stat().st_mtime if path else 0.0
+    except OSError:
+        path, mtime = None, 0.0
+    return _card_image(str(path) if path else "", name, mtime)
+
+
+@st.cache_data(show_spinner=False)
+def _symbol_image(symbol: str) -> bytes:
+    return symbol_image(symbol)
 
 
 # ----------------------------- Réglages (conservés pendant la session) -----------------------------
@@ -133,6 +143,11 @@ ss = st.session_state
 for _key, _default in {"opt_debug": False, "opt_fallback_price": False, "opt_coef": 2.4, "opt_tva": 20.0,
                        "opt_template": None, "opt_template_name": ""}.items():
     ss.setdefault(_key, _default)
+# Modèle choisi sur la page d'accueil (None = accueil, WIZARD = assistant de création) et facture déjà déposée dans
+# l'assistant, reprise par l'écran d'analyse (« Utiliser ce modèle maintenant avec cette facture »)
+WIZARD = "__assistant__"
+ss.setdefault("model", None)
+ss.setdefault("preloaded_pdf", None)
 
 store, store_error = _init_store()
 set_store(store)  # None -> fichiers JSON locaux de secours
@@ -254,13 +269,15 @@ with c_buttons:
         settings_dialog()
     with st.popover("❓ Aide", width="stretch"):
         st.markdown(
-            "1. **Déposez** la facture ou le BL (PDF texte).\n"
-            "2. **Vérifiez** les lignes extraites ; corrigez dans le tableau si besoin.\n"
-            "3. **Téléchargez** le CSV et importez-le dans Shopify.\n\n"
+            "1. **Choisissez** le modèle de facture du fournisseur (ou la détection automatique). Fournisseur absent : "
+            "« ➕ Créer un nouveau modèle » vous guide pas à pas.\n"
+            "2. **Déposez** la facture ou le BL (PDF texte) : un contrôle vérifie que le PDF correspond bien à ce fournisseur.\n"
+            "3. **Vérifiez** les lignes extraites ; corrigez dans le tableau si besoin.\n"
+            "4. **Téléchargez** le CSV et importez-le dans Shopify.\n\n"
             "Les alertes ⚠️ indiquent ce qui mérite un coup d'œil (marque inconnue, total incohérent…).\n\n"
             "Réglages, configuration et diagnostic : bouton **Paramètres ⚙️** juste au-dessus."
         )
-st.caption("Déposez un PDF, vérifiez les lignes, téléchargez le CSV prêt à importer.")
+st.caption("Choisissez le fournisseur, déposez le PDF, vérifiez les lignes, téléchargez le CSV prêt à importer.")
 
 try:
     rules = load_json("product_rules.json")
@@ -286,17 +303,91 @@ if store_error:
     st.error("Google Sheets indisponible : mode fichiers locaux. Détail dans Paramètres ⚙️ → Base de donnée Sheet.")
 
 
-# ----------------------------- Onglet 1 : conversion -----------------------------
-def render_convert() -> None:
-    st.subheader("Étape 1 · Déposez votre document")
-    col_up, col_fmt = st.columns([3, 2])
-    pdf = col_up.file_uploader("Facture / BL fournisseur (PDF)", type=["pdf"], key="invoice")
-    choice = col_fmt.selectbox(
-        "Format fournisseur",
-        [AUTO, *templates, *profiles, AUTO_TABLE],
-        help="Modèles et formats enregistrés dans Paramètres ⚙️ → Configuration application → Modèles de facture, plus la lecture "
-        "automatique des tableaux. « Détection automatique » teste tout et retient le plus cohérent.",
+# ----------------------------- Accueil : choix du modèle -----------------------------
+def _pick_model(name: str) -> None:
+    ss.model = name
+
+
+def _back_home() -> None:
+    ss.model, ss.preloaded_pdf = None, None  # le PDF déposé est oublié avec l'écran d'analyse
+    ss.pop("wiz", None)
+
+
+def _start_wizard() -> None:
+    """Case « ➕ Créer un nouveau modèle » : ouvre l'assistant (template_wizard_ui.py)."""
+    start_wizard()
+    ss.model = WIZARD
+
+
+def _edit_model(name: str, pdf_name: str, data: bytes) -> None:
+    """« ✏️ Modifier ce modèle » : l'assistant s'ouvre avec ce modèle et la facture déjà déposée."""
+    start_wizard(name, WizardPdf(pdf_name, data))
+    ss.model = WIZARD
+
+
+def _use_model(name: str, pdf: WizardPdf | None) -> None:
+    """Depuis l'assistant : ouvre le modèle, avec la facture de l'assistant déjà déposée."""
+    ss.model, ss.preloaded_pdf = name, pdf
+    ss.pop("wiz", None)
+
+
+def render_home(cards) -> None:
+    st.subheader("Choisissez un modèle de facture de fournisseur")
+    st.caption(
+        "Modèles enregistrés dans Paramètres ⚙️ → Configuration application → Modèles de facture. "
+        "« Détection automatique » teste tous les modèles et retient le plus cohérent."
     )
+    # (image, libellé du bouton, callback, argument) : créer, détection automatique, puis un modèle par fournisseur
+    entries = [
+        (_symbol_image("+"), "➕ Créer un nouveau modèle", _start_wizard, None),
+        (_symbol_image("AUTO"), AUTO, _pick_model, AUTO),
+        *((_logo_image(c.name, c.logo), c.name, _pick_model, c.name) for c in cards),
+    ]
+    for start in range(0, len(entries), GRID_COLUMNS):
+        cols = st.columns(GRID_COLUMNS)  # cases vides en fin de ligne : largeur des cartes constante
+        for n, (col, (image, label, callback, arg)) in enumerate(zip(cols, entries[start : start + GRID_COLUMNS]), start=start):
+            with col, st.container(border=True):
+                st.image(image, width="stretch")
+                st.button(label, key=f"home-card-{n}", width="stretch", on_click=callback, args=() if arg is None else (arg,))
+
+
+def render_model_header(choice: str, cards) -> None:
+    """Rappel du modèle choisi (logo + nom) et retour à l'accueil."""
+    card = next((c for c in cards if c.name == choice), None)
+    c_logo, c_name, c_back = st.columns([1, 4, 1.4], vertical_alignment="center")
+    c_logo.image(_logo_image(card.name, card.logo) if card else _symbol_image("AUTO"), width="stretch")
+    c_name.subheader(f"Modèle : {choice}")
+    c_back.button("← Changer de modèle", width="stretch", on_click=_back_home, key="back-home")
+
+
+def render_model_check(check: ModelCheck) -> None:
+    """Contrôle du modèle choisi (n° de TVA, autre fournisseur reconnu) : informe, ne bloque jamais."""
+    getattr(st, check.level)(check.message)
+    if check.suggestion:
+        c_switch, c_info = st.columns([2, 3], vertical_alignment="center")
+        c_switch.button(
+            f"🔁 Basculer sur le modèle « {check.suggestion} »", on_click=_pick_model, args=(check.suggestion,), key="switch-model",
+        )
+        c_info.caption("Ou continuez avec votre choix : cette alerte ne bloque rien.")
+
+
+# ----------------------------- Analyse de facture -----------------------------
+class _PreloadedPdf:
+    """Facture reprise de l'assistant, présentée comme un fichier déposé (name, size, getvalue)."""
+
+    def __init__(self, pdf: WizardPdf):
+        self.name, self.size, self._data = pdf.name, len(pdf.data), pdf.data
+
+    def getvalue(self) -> bytes:
+        return self._data
+
+
+def _preloaded() -> _PreloadedPdf | None:
+    return _PreloadedPdf(ss.preloaded_pdf) if ss.get("preloaded_pdf") else None
+
+
+def render_convert(choice: str) -> None:
+    pdf = st.file_uploader("Facture / BL fournisseur (PDF)", type=["pdf"], key="invoice") or _preloaded()
     if not pdf:
         st.info("👆 Déposez un PDF pour commencer. Le fichier reste sur cette session et n'est pas conservé.")
         return
@@ -311,8 +402,15 @@ def render_convert() -> None:
 
     if analysis.error:
         st.error(analysis.error)
-    render_supplier_section(analysis, templates, f"{pdf.name}-{pdf.size}")
+    if choice != AUTO:  # contrôle de sécurité : même analyse, détection automatique comprise
+        render_model_check(check_model(choice, templates, analysis))
+    if choice in templates:
+        st.button("✏️ Modifier ce modèle avec cette facture", key="edit-model", on_click=_edit_model,
+                  args=(choice, pdf.name, pdf.getvalue()),
+                  help="Ouvre l'assistant : colonnes, n° de TVA, tailles… avec les contrôles avant enregistrement.")
     if debug:
+        # bandeau « modèle utilisé » : réservé au mode debug (création et modification : l'assistant)
+        render_supplier_section(analysis, templates, f"{pdf.name}-{pdf.size}")
         with st.expander("🐞 Debug de l'extraction", expanded=bool(analysis.error)):
             render_debug(analysis, key=f"{pdf.name}-{pdf.size}")
     if analysis.error:
@@ -447,69 +545,15 @@ def render_convert() -> None:
     )
 
 
-# ----------------------------- Onglet 2 : rapprochement -----------------------------
-def render_reconcile() -> None:
-    st.markdown("Compare les quantités du **Bon de Livraison** avec l'ordre du **Bon de Commande**.")
-    c1, c2 = st.columns(2)
-    po_file = c1.file_uploader("1 · Bon de commande (PDF)", type=["pdf"], key="po")
-    bl_file = c2.file_uploader("2 · Bon de livraison (PDF ou CSV)", type=["pdf", "csv"], key="bl")
-    with st.expander("Options avancées"):
-        po_choice = st.selectbox("Format fournisseur du PO", [AUTO, *templates, *profiles, AUTO_TABLE], key="po_fmt")
-        bl_choice = st.selectbox("Format fournisseur du BL (PDF)", [AUTO, *templates, *profiles, AUTO_TABLE], key="bl_fmt")
-
-    if not (po_file and bl_file):
-        st.info("👆 Déposez les deux documents pour lancer le rapprochement.")
-        return
-
-    try:
-        po_items = _parse_document(po_file.getvalue(), po_choice)
-        if bl_file.name.lower().endswith(".csv"):
-            bl_df = pd.read_csv(bl_file, dtype=str)
-            cols = list(bl_df.columns)
-            a, b = st.columns(2)
-            sku_col = a.selectbox("Colonne SKU", cols, index=_guess_column(cols, ("sku", "ref", "réf"), 0))
-            qty_col = b.selectbox("Colonne quantité", cols, index=_guess_column(cols, ("qt", "qty", "quant"), 1))
-            bl_items = [
-                LineItem(sku=str(r[sku_col]).strip(), qty=int(float(r[qty_col] or 0))) for _, r in bl_df.iterrows()
-            ]
-        else:
-            bl_items = _parse_document(bl_file.getvalue(), bl_choice)
-    except PdfExtractionError as exc:
-        st.error(str(exc))
-        return
-    except (ValueError, KeyError) as exc:
-        st.error(f"Fichier BL invalide : {exc}")
-        return
-
-    result = reconcile(po_items, bl_items)
-    (st.success if result.ok else st.warning)(result.header)
-
-    nb_ok = sum(1 for r in result.rows if r["Statut"] == STATUS_OK)
-    m1, m2, m3 = st.columns(3)
-    m1.metric("Lignes du PO", len(po_items))
-    m2.metric("Conformes", nb_ok)
-    m3.metric("Écarts", len(result.discrepancies), delta_color="inverse", delta="à traiter" if result.discrepancies else "aucun")
-
-    st.dataframe(pd.DataFrame(result.rows), width="stretch", hide_index=True)
-
-    left, right = st.columns(2)
-    with left:
-        st.markdown("**Quantités à copier (ordre du PO)**")
-        st.code(result.quantities_text(), language=None)
-        st.download_button(
-            "📥 Télécharger les quantités (.txt)", result.quantities_text().encode("utf-8"),
-            file_name="quantites.txt", mime="text/plain",
-        )
-    with right:
-        if result.discrepancies:
-            st.markdown("**Détail des écarts**")
-            st.markdown("\n".join(f"- {d}" for d in result.discrepancies))
-        st.caption(f"Total livré : {sum(q for q in result.quantities if q is not None)}")
-
-
 # ----------------------------- Mise en page -----------------------------
-tab_convert, tab_reconcile = st.tabs(["1️⃣ Conversion → CSV Shopify", "2️⃣ Rapprochement PO / BL"])
-with tab_convert:
-    render_convert()
-with tab_reconcile:
-    render_reconcile()
+model_cards_list = model_cards(formats_doc, profiles, templates)
+if ss.model not in (None, AUTO, WIZARD) and ss.model not in {c.name for c in model_cards_list}:
+    st.info(f"Le modèle « {ss.model} » n'existe plus dans la configuration : choisissez-en un autre.")
+    ss.model = None
+if ss.model is None:
+    render_home(model_cards_list)
+elif ss.model == WIZARD:
+    render_wizard(on_exit=_back_home, on_use=_use_model)
+else:
+    render_model_header(ss.model, model_cards_list)
+    render_convert(ss.model)

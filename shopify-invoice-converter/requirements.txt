@@ -3,4 +3,5 @@ gspread>=6.0
 pandas>=2.0
 pypdf>=4.0
 pdfplumber>=0.11
+pillow>=10.1  # logos de la page d'accueil (déjà installé avec Streamlit)
 pytest>=8.0

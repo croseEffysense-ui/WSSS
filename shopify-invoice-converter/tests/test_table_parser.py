@@ -216,7 +216,9 @@ def test_sheets_template_row_and_old_three_column_sheet():
     doc = store.load("supplier_formats.json")
     assert next(f for f in doc["formats"] if f["name"] == "Adidas")["table"]["qty"] == "Quantité Totale"
     assert gw.sheets["supplier_formats"][0] == ["name", "columns", "notes", "match", "table", "size_system", "size_chart",
-                                                "default_vendor", "default_type"]
+                                                "default_vendor", "default_type", "logo", "size_layout", "sku_prefix",
+                                                "decimal", "total_label", "units_label", "item_layout", "ignore_lines", "page_break_labels",
+                                                "reference"]
     encore = next(f for f in doc["formats"] if f["name"] == "Encore")
     assert (encore["size_system"], encore["size_chart"]) == ("US", "Chaussures")
     gw.sheets["supplier_formats"] = [["name", "columns", "notes"], ["Vans", "Qté, Total", ""]]  # Sheet créé avant la mise à jour
@@ -259,7 +261,8 @@ def test_analyze_prefers_recognised_supplier_template(fake_pdf):
 
 
 def test_supplier_banner_says_which_template_was_used(fake_pdf):
-    from converter.debug_ui import identifier_suggestions, supplier_status
+    from converter.debug_ui import supplier_status
+    from converter.identifiers import identifier_suggestions
     templates = {"Adidas": {"table": {"sku": "Numéro d'Article", "qty": "Quantité Totale"}, "match": "adidas France"}}
     level, msg, tpl = supplier_status(fake_pdf.analyze(b"%PDF", fake_pdf.AUTO, {}, templates), templates)
     assert level == "success" and "**Adidas**" in msg and "adidas France" in msg and tpl is templates["Adidas"]

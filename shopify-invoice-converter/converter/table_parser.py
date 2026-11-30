@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 from statistics import median
 from typing import Optional
 
-from .formats import TABLE_FIELDS, normalize_label
+from .formats import MULTI_COLUMN_FIELDS, TABLE_FIELDS, normalize_label
 from .models import LineItem
 from .pdf_parser import PdfExtractionError
 
@@ -30,9 +30,11 @@ HEADER_SYNONYMS: dict[str, list[str]] = {
         r"^(numero d |no |n )?article$",
         r"^(code|ref|reference|sku|style code|code article|item|item code|article no|art no|no article)\b",
         r"\b(ref|reference|sku)\b",
+        r"^style( number| no| nr| n)?$",  # factures américaines : « STYLE / NUMBER » sur 2 lignes
     ],
     "qty": [
         r"^(qte|qty|quantite|quantity|qt)\b.*\b(liv|livree|facturee|shipped|delivered|invoiced)\b",
+        r"^(total |units? |pcs |pieces )?(shipped|delivered|livre|livree|livrees)$",  # « TOTAL / SHIPPED »
         r"^(qte|qty|quantite|quantity|qt)( totale| total)?$",
         r"^(qte|qty|quantite|quantity|qt|pcs|units?)\b",
     ],
@@ -42,10 +44,12 @@ HEADER_SYNONYMS: dict[str, list[str]] = {
         r"^(montant|total|mont)\b.*\b(net|ht)\b",
         r"^mont\b.*\bcharg",
         r"^(montant|total|amount|line total|total ligne|net amount)$",
+        r"^(extended|ext)( amount| price| total| value)?$",  # « EXTENDED / AMOUNT »
     ],
     "unit_price_gross": [
         r"^(prix|pu|p u|unit price|price|tarif)\b.*\b(catalogue|brut|ht|tarif|pc|unitaire|ha)\b",
         r"^(prix|price|pu|tarif)$",
+        r"^(unit price|unit cost|price each|prix unitaire)$",  # « UNIT / PRICE »
         r"^prix\b",
     ],
     "description": [r"^(description|designation|libelle|desc)\b", r"^(produit|product|nom|name)\b"],
@@ -55,6 +59,7 @@ HEADER_SYNONYMS: dict[str, list[str]] = {
 NUMBER_RE = re.compile(r"^[€$£]?-?\d+(?:[ .,]\d{3})*(?:[.,]\d+)?-?%?€?$")
 BARCODE_RE = re.compile(r"^(\d{8}|\d{12,14})$")  # EAN-8, UPC-12, EAN-13, GTIN-14
 SKU_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]{2,}$")
+SKU_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]*$")  # morceau suivant d'une référence en plusieurs colonnes
 INLINE_SKU_RE = re.compile(r"^(sku|ref|r[ée]f|r[ée]f[ée]rence|art|article|item|code)[.:]?$", re.I)
 FOOTER_RE = re.compile(
     r"^(sous[- ]?total|total|montant total|montant ht|net [aà] payer|subtotal|tva|vat|report|a reporter)\b", re.I
@@ -65,6 +70,16 @@ SIZE_PAIR_RE = re.compile(r"(?<!\S)([A-Za-z0-9][A-Za-z0-9.,½⅓⅔+]*)\s*/\s*(\
 GRID_SIZE_LABEL_RE = re.compile(r"^(tailles?|sizes?|pointures?)\s*:$", re.I)
 GRID_QTY_LABEL_RE = re.compile(r"^(quantit[ée]s?|qt[ée]s?|qty|quantity)\s*:$", re.I)
 FRACTION_SIZE_RE = re.compile(r"^([1-5]\d)(13|23)$")  # pointures Adidas : 3913 = 39 1/3, 4223 = 42 2/3
+# grille SANS libellés (ex. Obey, option size_layout = "grid") : une ligne de tailles « XXS XS S M L XL » ou « O/S »,
+# puis une ligne de quantités alignées sous chaque taille
+SIZE_TOKEN_RE = re.compile(
+    r"^(?:\d?X{0,4}[SML]|XXS|O/?S|OSFA|TU|UNI|ONE|[SML](?:/[SML]+)+(?:/XL)?|(?:\d?X{0,3}L)/(?:\d?X{0,3}L)|\d{1,2}(?:[.,]5)?)$",
+    re.I,
+)
+ONE_SIZE_RE = re.compile(r"^(O/?S|OSFA|TU|UNI|ONE)$", re.I)  # taille unique : pas de variante de taille
+GRID_ALIGN_TOL = 12  # points : écart maximal entre une quantité et la taille au-dessus d'elle
+# prix public écrit sur une ligne à part, sous l'article : « MSRP: 16,00 »
+PUBLIC_PRICE_LABEL_RE = re.compile(r"^(msrp|srp|rrp|pvc|ppc|ppi|retail)[.:]?$", re.I)
 NOISE_RE = re.compile(
     r"(intrastat|intra\.\d|origine\s*:|country of origin|hs code|commande client|num[ée]ro de livraison|votre r[ée]f|"
     r"no\.?\s*cmmde|\bno\.?\s+(commande|d'envoi)\b|date de livraison|^page\b|^\d+\s*/\s*\d+$)",
@@ -143,6 +158,39 @@ class LineTrace:
     text: str
     role: str
     detail: str = ""
+
+
+@dataclass(frozen=True)
+class ParseOptions:
+    """Options facultatives d'un modèle fournisseur (valeurs par défaut = lecture automatique, inchangée)."""
+
+    size_layout: str = ""  # "" auto | "grid" | "pairs" | "column" | "none" (voir formats.SIZE_LAYOUTS)
+    sku_prefix: str = ""  # libellé devant la référence dans la désignation : « Art.-Nr. »
+    decimal: str = ""  # "" auto | "," | "."
+    ignore_lines: tuple[str, ...] = ()  # lignes du tableau contenant l'un de ces textes : ignorées
+    page_break_labels: tuple[str, ...] = ()  # « À reporter » : ligne ignorée SANS fermer le tableau
+    item_layout: str = ""  # "" : référence et quantité sur la même ligne | "stacked" : quantités sur une ligne suivante
+
+    @classmethod
+    def from_template(cls, template: Optional[dict]) -> "ParseOptions":
+        t = template or {}
+        return cls(
+            size_layout=str(t.get("size_layout") or ""),
+            sku_prefix=str(t.get("sku_prefix") or ""),
+            decimal=str(t.get("decimal") or ""),
+            ignore_lines=tuple(t.get("ignore_lines") or ()),
+            page_break_labels=tuple(t.get("page_break_labels") or ()),
+            item_layout=str(t.get("item_layout") or ""),
+        )
+
+
+DEFAULT_OPTIONS = ParseOptions()
+
+
+def contains_any(text: str, needles: tuple[str, ...]) -> Optional[str]:
+    """Premier texte de `needles` contenu dans `text` (comparaison sans casse, accents ni ponctuation), ou None."""
+    hay = f" {normalize_label(text)} "
+    return next((n for n in needles if normalize_label(n) and f" {normalize_label(n)} " in hay), None)
 
 
 @dataclass
@@ -240,8 +288,9 @@ def assign_fields(columns: list[Column], mapping: Optional[dict[str, str]] = Non
 
 
 def mapping_targets(fld: str, label: str) -> list[str]:
-    """Libellés normalisés visés par un champ du modèle (plusieurs pour « Description = Produit + Couleur »)."""
-    parts = label.split("+") if fld == "description" else [label]
+    """Libellés normalisés visés par un champ du modèle (plusieurs pour « Description = Produit + Couleur »
+    ou « SKU = Article + Couleur »)."""
+    parts = label.split("+") if fld in MULTI_COLUMN_FIELDS else [label]
     return [t for t in (normalize_label(p) for p in parts) if t]
 
 
@@ -292,6 +341,12 @@ def _header_score(columns: list[Column]) -> int:
     return 0
 
 
+def _digits_in_known_labels(line: Line, known: set[str]) -> bool:
+    """Tous les morceaux chiffrés de la ligne sont des libellés exacts du modèle (jamais vrai sans modèle)."""
+    with_digits = [c for c in cells(line) if re.search(r"\d", c.label)]
+    return bool(known) and bool(with_digits) and all(normalize_label(c.label) in known for c in with_digits)
+
+
 def find_header(lines: list[Line], mapping: Optional[dict[str, str]] = None) -> Optional[tuple[int, int, list[Column]]]:
     """Cherche le bloc de 1 à 3 lignes (sans chiffres, rapprochées) qui ressemble le plus à un en-tête de tableau.
 
@@ -299,10 +354,12 @@ def find_header(lines: list[Line], mapping: Optional[dict[str, str]] = None) -> 
     """
     best: Optional[tuple[tuple[int, int, int], int, int, list[Column]]] = None
     targets = {k: mapping_targets(k, v) for k, v in (mapping or {}).items()}
+    known = {t for ts in targets.values() for t in ts}
     for i in range(len(lines)):
         for size in (1, 2, 3):
             block = lines[i : i + size]
-            if len(block) < size or any(re.search(r"\d", ln.text) for ln in block):
+            # une ligne avec des chiffres n'est un en-tête que si ces chiffres sont dans un libellé du modèle (« TVA 20 % »)
+            if len(block) < size or any(re.search(r"\d", ln.text) and not _digits_in_known_labels(ln, known) for ln in block):
                 break
             if size > 1 and block[-1].top - block[-2].bottom > 1.2 * block[-2].height:
                 break
@@ -321,15 +378,21 @@ def find_header(lines: list[Line], mapping: Optional[dict[str, str]] = None) -> 
 
 
 # ----------------------------- Lignes de données -----------------------------
-def parse_amount(token: str) -> Optional[float]:
-    """« 1.050,30 » -> 1050.3 ; « €2223.76 » -> 2223.76 ; « 28,01- » -> -28.01 ; « 20,00% » -> 20.0."""
+def parse_amount(token: str, decimal: str = "") -> Optional[float]:
+    """« 1.050,30 » -> 1050.3 ; « €2223.76 » -> 2223.76 ; « 28,01- » -> -28.01 ; « 20,00% » -> 20.0.
+
+    `decimal` (« , » ou « . ») lève l'ambiguïté de « 1,234 » / « 1.234 » quand le modèle le précise ; l'autre
+    séparateur est alors celui des milliers. Vide = détection automatique.
+    """
     t = token.strip().replace(" ", "").replace(" ", "")
     if not NUMBER_RE.match(t):
         return None
     t = t.strip("€$£%")
     neg = t.endswith("-") or t.startswith("-")
     t = t.strip("-")
-    if "," in t and "." in t:  # le dernier séparateur est la décimale
+    if decimal in (",", "."):
+        t = t.replace("." if decimal == "," else ",", "").replace(decimal, ".")
+    elif "," in t and "." in t:  # le dernier séparateur est la décimale
         dec = "," if t.rfind(",") > t.rfind(".") else "."
         t = t.replace("." if dec == "," else ",", "").replace(dec, ".")
     elif "," in t:
@@ -347,17 +410,63 @@ def by_field(columns: list[Column]) -> dict[str, Column]:
     return {c.field: c for c in columns if c.field}
 
 
-def _sku_word(line: Line, fields: dict[str, Column]) -> Optional[Word]:
+def _sku_in_column(line: Line, col: Column) -> Optional[Word]:
+    """Référence sous une colonne : 1er mot avec un chiffre (pas un code-barres), sinon code en majuscules seul."""
+    zone = [w for w in line.words if col.holds(w) and SKU_TOKEN_RE.match(w.text) and not w.text.endswith(":")]
+    with_digit = [w for w in zone if any(ch.isdigit() for ch in w.text) and not BARCODE_RE.match(w.text)]
+    if with_digit:
+        return with_digit[0]
+    if len(zone) == 1 and zone[0].text.isupper() and len(zone[0].text) >= 4:
+        return zone[0]
+    return None
+
+
+def _sku_columns(columns: list[Column]) -> list[Column]:
+    return sorted((c for c in columns if c.field == "sku"), key=lambda c: c.x0)
+
+
+def _sku_parts(line: Line, columns: list[Column]) -> list[Word]:
+    """« SKU = Article + Couleur » : un morceau par colonne, de gauche à droite (morceaux absents omis).
+
+    Le 1er morceau suit la règle d'une référence ; les suivants sont le 1er code de leur colonne (« BLK », « 001 »)."""
+    cols = _sku_columns(columns)
+    parts = [_sku_in_column(line, cols[0])] if cols else []
+    for col in cols[1:]:
+        parts.append(next((w for w in line.words if col.holds(w) and SKU_PART_RE.match(w.text)), None))
+    return [w for w in parts if w is not None]
+
+
+def _prefix_sku(line: Line, prefix: str) -> Optional[tuple[Word, list[Word]]]:
+    """Référence juste après le libellé du modèle (« Art.-Nr. 12345 », sur un ou plusieurs mots) : (référence, mots du libellé)."""
+    labels = [normalize_label(p) for p in prefix.split()]
+    k = len(labels)
+    for i in range(len(line.words) - k):
+        if [normalize_label(w.text) for w in line.words[i : i + k]] == labels:
+            token = line.words[i + k]
+            if SKU_TOKEN_RE.match(token.text) and any(ch.isdigit() for ch in token.text):
+                return token, line.words[i : i + k]
+    return None
+
+
+def _sku_word(line: Line, fields: dict[str, Column], columns: Optional[list[Column]] = None, prefix: str = "") -> Optional[Word]:
     """Référence : sous la colonne SKU (1er mot avec un chiffre, sinon code en majuscules seul),
-    ou bien juste après un libellé « SKU: », « Réf. »… dans la désignation (ex. VPM)."""
-    col = fields.get("sku")
-    if col is not None:
-        zone = [w for w in line.words if col.holds(w) and SKU_TOKEN_RE.match(w.text) and not w.text.endswith(":")]
-        with_digit = [w for w in zone if any(ch.isdigit() for ch in w.text) and not BARCODE_RE.match(w.text)]
-        if with_digit:
-            return with_digit[0]
-        if len(zone) == 1 and zone[0].text.isupper() and len(zone[0].text) >= 4:
-            return zone[0]
+    ou bien juste après un libellé « SKU: », « Réf. »… dans la désignation (ex. VPM).
+
+    Avec un modèle : `prefix` = libellé propre au fournisseur ; plusieurs colonnes SKU (« Article + Couleur ») :
+    le 1er morceau suffit à reconnaître une ligne article (la référence complète est recollée dans _build_items)."""
+    sku_cols = _sku_columns(columns) if columns is not None else []
+    if len(sku_cols) > 1:  # la 1re colonne (« Article ») est obligatoire : la couleur seule n'est pas une référence
+        first = _sku_in_column(line, sku_cols[0])
+        if first is not None:
+            return first
+    elif fields.get("sku") is not None:
+        word = _sku_in_column(line, fields["sku"])
+        if word is not None:
+            return word
+    if prefix.strip():
+        found = _prefix_sku(line, prefix)
+        if found:
+            return found[0]
     for label, token in zip(line.words, line.words[1:]):
         if INLINE_SKU_RE.match(label.text) and SKU_TOKEN_RE.match(token.text) and any(ch.isdigit() for ch in token.text):
             return token
@@ -422,6 +531,40 @@ def _grid_pairs(lines: list[Line]) -> list[tuple[str, int, list[Word]]]:
     return out
 
 
+def size_row(line: Line) -> bool:
+    """Ligne de tailles sans libellé : uniquement des tailles (« XXS XS S M L XL », « O/S », « 39 40 41 »)."""
+    return bool(line.words) and all(SIZE_TOKEN_RE.match(w.text) for w in line.words)
+
+
+def _unlabeled_grid(ordered: list[Line], columns: list[Column]) -> tuple[list[tuple[str, int, list[Word]]], list[Line], set[int]]:
+    """Grille sans libellés : une ligne de tailles, puis la ligne suivante dont les nombres sont alignés sous ces tailles
+    (à gauche des colonnes chiffrées : « _ 1 2 2   5  40,00  200,00 »). Retourne (paires, lignes de tailles, mots utilisés).
+    Taille unique (« O/S ») : pas de paire, l'article garde sa quantité totale sans taille."""
+    numeric = [c for c in columns if c.field in NUMERIC_FIELDS]
+    limit = min((c.lo if c.lo != float("-inf") else c.x0 for c in numeric), default=float("inf"))
+    pairs: list[tuple[str, int, list[Word]]] = []
+    size_lines: list[Line] = []
+    consumed: set[int] = set()
+    for sizes, qtys in zip(ordered, ordered[1:]):
+        if not size_row(sizes) or size_row(qtys):
+            continue
+        found = []
+        for q in qtys.words:
+            value = parse_amount(q.text)
+            if value is None or value <= 0 or not float(value).is_integer() or q.xc >= limit:
+                continue
+            s = min(sizes.words, key=lambda s: abs(s.xc - q.xc))
+            if abs(s.xc - q.xc) <= GRID_ALIGN_TOL or s.x0 - 3 <= q.xc <= s.x1 + 3:  # centrée, ou sous une taille large
+                found.append((s.text, int(value), [s, q]))
+        if not found:
+            continue
+        size_lines.append(sizes)
+        consumed |= {id(w) for w in sizes.words} | {id(w) for _, _, words in found for w in words}
+        if not all(ONE_SIZE_RE.match(s.text) for s in sizes.words):
+            pairs += found
+    return pairs, size_lines, consumed
+
+
 def _size_words(line: Line, columns: list[Column]) -> set[int]:
     return {id(w) for _, _, words in _size_pairs(line, columns) for w in words}
 
@@ -445,14 +588,19 @@ def _is_footer(line: Line) -> bool:
     return any(FOOTER_RE.match(c.label) for c in cells(line))
 
 
-def parse_pages(pages: list[list[Line]], mapping: Optional[dict[str, str]] = None) -> tuple[list[LineItem], TableTrace]:
+def parse_pages(
+    pages: list[list[Line]], mapping: Optional[dict[str, str]] = None, options: Optional[ParseOptions] = None,
+) -> tuple[list[LineItem], TableTrace]:
     """Pages de lignes positionnées -> articles + trace détaillée.
 
     Une ligne « article » = une référence + une quantité. Les autres lignes du tableau sont rattachées ainsi :
     - collée sous un article -> suite de sa désignation ;
     - collée au-dessus d'un article, après un blanc -> début de sa désignation (ex. Santa Cruz, VPM) ;
     - en haut de page, avant le premier article -> suite du dernier article de la page précédente (ex. V7).
+    `options` = options facultatives du modèle (ParseOptions) ; par défaut, lecture automatique inchangée.
     """
+    opts = options or DEFAULT_OPTIONS
+    held: Optional[tuple[Line, list[Line]]] = None  # item_layout « stacked » : référence en attente de ses quantités
     trace = TableTrace()
     columns: list[Column] = []
     rows: list[tuple[Line, list[Line]]] = []  # (ligne article, lignes de suite)
@@ -498,6 +646,10 @@ def parse_pages(pages: list[list[Line]], mapping: Optional[dict[str, str]] = Non
                 continue
             gap = prev is not None and line.top - prev.bottom > 0.9 * prev.height
             prev = line
+            ignored = contains_any(line.text, opts.ignore_lines)
+            if ignored:  # ligne écartée par le modèle (frais, sous-total, en-tête de lettre répété…)
+                lt.role, lt.detail = ROLE_IGNORED, f"ignorée par le modèle (« {ignored} »)"
+                continue
             if gap and pending:
                 flush(pending, not page_has_item)
             grid = grid_row(line)
@@ -505,12 +657,35 @@ def parse_pages(pages: list[list[Line]], mapping: Optional[dict[str, str]] = Non
                 rows[-1][1].append(line)
                 lt.role, lt.detail = ROLE_CONT, f"grille {'des tailles' if grid[0] == 'sizes' else 'des quantités'} de {rows[-1][0].text.split()[0]}"
                 continue
-            sku = _sku_word(line, fields)
+            sku = _sku_word(line, fields, columns, opts.sku_prefix)
             if "qty" in fields:
                 qty = _numeric(line, "qty", columns)
             else:  # quantités dans une grille sous l'article : la ligne article porte la référence et un prix
                 qty = next((w for f in PRICE_FIELDS & set(fields) if (w := _numeric(line, f, columns))), None)
-            if not (sku and qty) and _is_footer(line):
+            if opts.item_layout == "stacked" and not _is_footer(line):
+                # article sur plusieurs lignes (Obey) : la référence d'abord, sans quantité ; les quantités et les prix
+                # sur une ligne suivante, sans référence ; entre les deux, la ligne des tailles
+                if sku and not qty:
+                    if held is not None:
+                        mark(held[0], ROLE_IGNORED, "référence sans ligne de quantités")
+                    held = (line, [])
+                    lt.role, lt.detail = ROLE_ITEM, f"SKU {sku.text} · quantités sur une ligne suivante"
+                    continue
+                if held is not None and not sku:
+                    if qty:
+                        rows.append((held[0], [*held[1], line]))
+                        lt.role, lt.detail = ROLE_CONT, f"quantités de {held[0].text.split()[0]} (Qté {qty.text})"
+                        held, page_has_item = None, True
+                        pending.clear()
+                    else:
+                        held[1].append(line)
+                        lt.role, lt.detail = ROLE_CONT, f"ligne de {held[0].text.split()[0]} (avant ses quantités)"
+                    continue
+            page_break = None if (sku and qty) else contains_any(line.text, opts.page_break_labels)
+            if page_break:  # « À reporter » : le tableau continue à la page suivante, même sans en-tête répété
+                lt.role, lt.detail = ROLE_IGNORED, f"report de page (« {page_break} ») : le tableau continue"
+                flush(pending, not page_has_item)
+            elif not (sku and qty) and _is_footer(line):
                 lt.role, lt.detail = ROLE_FOOTER, "fin du tableau (total / sous-total)"
                 flush(pending, not page_has_item)
                 inside = False
@@ -538,13 +713,15 @@ def parse_pages(pages: list[list[Line]], mapping: Optional[dict[str, str]] = Non
             "Référence/Code/Article ou Désignation (ou un modèle fournisseur dont les libellés correspondent)."
         )
         return [], trace
-    items = [it for anchor, extra in rows for it in _build_items(anchor, extra, columns, trace)]
+    items = [it for anchor, extra in rows for it in _build_items(anchor, extra, columns, trace, opts)]
     if not items:
         trace.problem = "En-tête trouvé, mais aucune ligne ne contient à la fois une référence et une quantité sous ces colonnes."
     return items, trace
 
 
-def _build_items(anchor: Line, extra: list[Line], columns: list[Column], trace: TableTrace) -> list[LineItem]:
+def _build_items(
+    anchor: Line, extra: list[Line], columns: list[Column], trace: TableTrace, opts: ParseOptions = DEFAULT_OPTIONS,
+) -> list[LineItem]:
     """Un article de la facture -> une ligne, ou une ligne par taille s'il a une répartition « 40 / 1  42 / 2 »
     ou une grille « Taille: / Quantité: »."""
     fields = by_field(columns)
@@ -552,15 +729,35 @@ def _build_items(anchor: Line, extra: list[Line], columns: list[Column], trace: 
     desc_cols = [c for c in columns if c.field == "description"]
     ordered = sorted([anchor, *extra], key=lambda l: (l.page, l.top))
     grid_lines = [ln for ln in ordered if grid_row(ln)]
-    sku_word = _sku_word(anchor, fields)
+    sku_word = _sku_word(anchor, fields, columns, opts.sku_prefix)
     item = LineItem(sku=sku_word.text if sku_word else "")
     used: set[int] = {id(sku_word)}
-    if sku_word is not None and (sku_col is None or not sku_col.holds(sku_word)):  # « SKU: F1100 » dans la désignation
-        i = anchor.words.index(sku_word)
-        used.add(id(anchor.words[i - 1]))
-    pairs = [p for ln in ordered for p in _size_pairs(ln, columns)] or _grid_pairs(grid_lines)
+    sku_cols = _sku_columns(columns)
+    if sku_word is not None and len(sku_cols) > 1 and sku_cols[0].holds(sku_word):
+        # « SKU = Article + Couleur » : morceaux imprimés recollés par un tiret (rien n'est inventé)
+        parts = _sku_parts(anchor, columns)
+        item.sku = "-".join(w.text for w in parts)
+        used |= {id(w) for w in parts}
+        if len(parts) < len(sku_cols):
+            item.warnings.append(f"Référence incomplète : {len(parts)} morceau(x) sur {len(sku_cols)} colonnes")
+    elif sku_word is not None and (sku_col is None or not sku_col.holds(sku_word)):  # « SKU: F1100 » dans la désignation
+        found = _prefix_sku(anchor, opts.sku_prefix) if opts.sku_prefix.strip() else None
+        if found and found[0] is sku_word:  # libellé du modèle, éventuellement sur plusieurs mots
+            used |= {id(w) for w in found[1]}
+        else:
+            i = anchor.words.index(sku_word)
+            used.add(id(anchor.words[i - 1]))
+    # répartition par taille : selon la disposition du modèle (vide = automatique : paires, sinon grille)
+    layout = opts.size_layout
+    pairs = [p for ln in ordered for p in _size_pairs(ln, columns)] if layout in ("", "pairs") else []
+    if not pairs and layout in ("", "grid"):
+        pairs = _grid_pairs(grid_lines)
+    if not pairs and layout == "grid":  # grille sans libellés « XXS XS S M » / quantités dessous (choisie par le modèle)
+        pairs, size_lines, consumed = _unlabeled_grid(ordered, columns)
+        grid_lines = [*grid_lines, *size_lines]
+        used |= consumed
     used |= {id(w) for _, _, words in pairs for w in words}
-    used |= {id(w) for ln in grid_lines for w in grid_row(ln)[1]}
+    used |= {id(w) for ln in grid_lines if grid_row(ln) for w in grid_row(ln)[1]}
 
     for fld in NUMERIC_FIELDS:
         if fld not in fields:
@@ -571,7 +768,7 @@ def _build_items(anchor: Line, extra: list[Line], columns: list[Column], trace: 
         if word is None:
             continue
         used.add(id(word))
-        value = parse_amount(word.text)
+        value = parse_amount(word.text, opts.decimal)
         if fld == "qty":
             if value != int(value):
                 item.warnings.append(f"Quantité non entière : {word.text}")
@@ -579,17 +776,42 @@ def _build_items(anchor: Line, extra: list[Line], columns: list[Column], trace: 
         else:
             setattr(item, fld, value)
 
-    if size_col is not None and not pairs:  # colonne « Taille » simple : une taille par ligne
+    if "public_price" not in fields and item.public_price is None:  # « MSRP: 16,00 » sur une ligne sous l'article
+        for ln in ordered:
+            label, value = next(((a, b) for a, b in zip(ln.words, ln.words[1:]) if PUBLIC_PRICE_LABEL_RE.match(a.text)
+                                 and id(b) not in used and parse_amount(b.text, opts.decimal) is not None), (None, None))
+            if label is not None:
+                item.public_price = parse_amount(value.text, opts.decimal)
+                used |= {id(label), id(value)}
+                break
+
+    if size_col is not None and not pairs and layout != "none":  # colonne « Taille » simple : une taille par ligne
         size = " ".join(w.text for w in anchor.words if size_col.holds(w) and id(w) not in used)
         item.size = size
         used |= {id(w) for w in anchor.words if size_col.holds(w)}
 
+    barcode_col = fields.get("barcode")
+    if barcode_col is not None:  # colonne Code-barres du modèle : sur la ligne article, sinon ses lignes de suite
+        code = next((w for ln in [anchor, *extra] for w in ln.words
+                     if barcode_col.holds(w) and BARCODE_RE.match(w.text) and id(w) not in used), None)
+        if code is not None:
+            item.barcode = code.text
+            used.add(id(code))
+        used |= {id(w) for ln in ordered for w in ln.words if barcode_col.holds(w)}  # jamais dans la désignation
+
+    desc_lines = ordered
+    if opts.item_layout == "stacked":
+        # article sur plusieurs lignes : la désignation s'arrête à la ligne des quantités ; ce qui suit (prix public,
+        # composition, douane, mentions de bas de page…) n'en fait pas partie
+        qty_line = next((ln for ln in extra if any(_numeric(ln, f, columns, set()) for f in NUMERIC_FIELDS if f in fields)), None)
+        desc_lines = ordered[: ordered.index(qty_line)] if qty_line in ordered else ordered
     desc: list[str] = []
-    for ln in ordered:
+    for ln in desc_lines:
         if ln in grid_lines:  # « Produits: 21  Taille: … » n'est pas de la désignation
             continue
         # sur la ligne article, la désignation déborde souvent sous l'en-tête Référence ; pas sur les lignes de suite
-        zones = [*desc_cols, *([sku_col] if sku_col is not None and (ln is anchor or not desc_cols) else [])]
+        ref_cols = sku_cols if len(sku_cols) > 1 else ([sku_col] if sku_col is not None else [])
+        zones = [*desc_cols, *(ref_cols if ln is anchor or not desc_cols else [])]
         for w in ln.words:
             if id(w) in used:
                 continue
@@ -629,9 +851,13 @@ def _build_items(anchor: Line, extra: list[Line], columns: list[Column], trace: 
         )
         if item.qty and split_total != item.qty:
             variant.warnings.append(f"Somme des tailles ({split_total}) ≠ Qté totale ({item.qty})")
+        if code.count("/") >= 2:  # « S/ML/XL » : plusieurs tailles collées à l'impression
+            variant.warnings.append(f"Taille ambiguë « {code} » : vérifiez-la")
         out.append(variant)
     return out
 
 
-def parse_pdf_table(pdf_bytes: bytes, mapping: Optional[dict[str, str]] = None) -> tuple[list[LineItem], TableTrace]:
-    return parse_pages(extract_pages(pdf_bytes), mapping)
+def parse_pdf_table(
+    pdf_bytes: bytes, mapping: Optional[dict[str, str]] = None, options: Optional[ParseOptions] = None,
+) -> tuple[list[LineItem], TableTrace]:
+    return parse_pages(extract_pages(pdf_bytes), mapping, options)

@@ -1,0 +1,359 @@
+"""Contrôles de qualité d'un modèle de facture avant son enregistrement (assistant « Créer un nouveau modèle »).
+
+Chaque contrôle compare ce que le modèle a lu à ce que la facture imprime : total HT, total d'unités, pages,
+lignes oubliées, arithmétique des lignes, n° de TVA du fournisseur. Statut : ✅ ok, ⚠️ avertissement (on peut
+enregistrer) ou ⛔ bloquant (il faut corriger d'abord). Les seuils sont des constantes nommées ci-dessous.
+Module sans Streamlit : testable isolément.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Iterable, Optional
+
+from .analysis import NON_PRODUCT_RE, Analysis
+from .formats import normalize_label, supplier_in_text
+from .identifiers import is_own, squash
+from .models import LineItem
+from .table_parser import BARCODE_RE, ROLE_IGNORED, ROLE_ITEM, ROLE_OUTSIDE, parse_amount
+
+STATUS_OK, STATUS_WARNING, STATUS_BLOCKING = "ok", "warning", "blocking"
+STATUS_ICONS = {STATUS_OK: "✅", STATUS_WARNING: "⚠️", STATUS_BLOCKING: "⛔"}
+
+MIN_CLEAN_RATIO = 0.95  # part minimale de lignes sans alerte
+MIN_ARITHMETIC_RATIO = 0.95  # part minimale de lignes où Qté × PU Net ≈ Total
+TOTAL_ABS_TOL, TOTAL_REL_TOL = 0.05, 0.001  # total des lignes vs total imprimé : max(0,05 € ; 0,1 %)
+LINE_ABS_TOL, LINE_REL_TOL = 0.05, 0.005  # Qté × PU Net vs Total d'une ligne : max(0,05 € ; 0,5 %)
+MIN_DESCRIPTION_CHARS = 4
+MAX_TOTAL_LABEL_CHARS = 40  # au-delà, c'est une phrase et non le libellé d'un total
+# alertes sur des données imprimées ambiguës (pas des erreurs de lecture du modèle) : avertissement seulement
+PRINTED_DATA_WARNINGS = ("Taille ambiguë",)
+MAX_ARTICLE_WORDS = 20  # une ligne de tableau est courte ; au-delà, c'est du texte (conditions générales)
+
+# Libellés de totaux imprimés (« Montant total HT », « Total EUR: », « Subtotal (EUR): ») ; pas les totaux d'unités
+TOTAL_LABEL_RE = re.compile(
+    r"(sous[- ]?total|subtotal|net amount|invoice total|amount due|net [àa] payer|total|montant)", re.I
+)
+_UNITS_LABEL_RE = re.compile(r"\b(units?|unit[ée]s|pi[eè]ces|articles|qty|quantit[ée]s?|qt[ée]s?|pairs|paires|produits)\b", re.I)
+_TTC_RE = re.compile(r"\bttc\b|\bincl|including|invoice total|total facture|[àa] payer|amount due", re.I)
+_TAX_RE = re.compile(r"\b(tva|vat|tax(es)?)\b", re.I)
+_HT_RE = re.compile(r"\bht\b|hors tax|\bexcl|\bnet\b|subtotal|sous[- ]?total|goods", re.I)
+_SKU_LIKE_RE = re.compile(r"^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9][A-Za-z0-9._/\-]{3,}$")
+
+KIND_HT, KIND_TTC, KIND_TAX, KIND_OTHER = "HT", "TTC", "TVA", "autre"
+
+
+@dataclass(frozen=True)
+class PrintedTotal:
+    label: str  # « Montant total HT »
+    value: float
+    kind: str  # KIND_HT | KIND_TTC | KIND_TAX | KIND_OTHER
+    line: str  # ligne complète du PDF
+
+
+@dataclass(frozen=True)
+class Fee:
+    label: str
+    amount: float
+    page: int = 0
+
+
+@dataclass(frozen=True)
+class Check:
+    key: str
+    label: str
+    status: str
+    detail: str = ""
+
+    @property
+    def icon(self) -> str:
+        return STATUS_ICONS[self.status]
+
+
+@dataclass
+class QualityReport:
+    checks: list[Check] = field(default_factory=list)
+
+    @property
+    def blocking(self) -> list[Check]:
+        return [c for c in self.checks if c.status == STATUS_BLOCKING]
+
+    @property
+    def warnings(self) -> list[Check]:
+        return [c for c in self.checks if c.status == STATUS_WARNING]
+
+    @property
+    def can_save(self) -> bool:
+        return not self.blocking
+
+    def get(self, key: str) -> Optional[Check]:
+        return next((c for c in self.checks if c.key == key), None)
+
+    def text(self) -> str:
+        """Rapport lisible (pour le dossier de diagnostic et les tests)."""
+        return "\n".join(f"{c.icon} {c.label}" + (f" — {c.detail}" if c.detail else "") for c in self.checks)
+
+
+# ----------------------------- Totaux imprimés et frais -----------------------------
+def _kind(label: str) -> str:
+    if _TTC_RE.search(label):
+        return KIND_TTC
+    if _TAX_RE.search(label) and not _HT_RE.search(label):
+        return KIND_TAX
+    if _HT_RE.search(label):
+        return KIND_HT
+    return KIND_OTHER
+
+
+def _last_amounts(segment: str) -> list[float]:
+    """Montant(s) en fin de morceau de ligne : le dernier nombre. « 13 430,34 » est ambigu (13 unités puis 430,34, ou
+    13 430,34 avec une espace des milliers) : les deux valeurs sont proposées, la comparaison au total calculé tranche."""
+    tokens = [t for t in segment.split() if parse_amount(t) is not None and re.search(r"\d", t)]
+    if not tokens:
+        return []
+    values = [parse_amount(tokens[-1])]
+    if len(tokens) >= 2 and re.fullmatch(r"\d{1,3}", tokens[-2]) and re.fullmatch(r"\d{3}(?:[.,]\d{1,2})?€?", tokens[-1]):
+        joined = parse_amount(f"{tokens[-2]} {tokens[-1]}")
+        if joined is not None:
+            values.append(joined)
+    return values
+
+
+def printed_totals(text: str) -> list[PrintedTotal]:
+    """Totaux imprimés sur la facture (candidats pour le « total HT » du contrôle), dans l'ordre du document."""
+    out: list[PrintedTotal] = []
+    seen: set[tuple[str, float]] = set()
+    for line in str(text or "").splitlines():
+        starts = [m.start() for m in TOTAL_LABEL_RE.finditer(line)]
+        # un libellé par morceau : « Remaining balance: €2,838.00 Subtotal (EUR): €2,838.00 »
+        for n, start in enumerate(starts):
+            if n and start - starts[n - 1] < 12 and not re.search(r"\d", line[starts[n - 1]:start]):
+                continue  # « Montant total HT » : un seul libellé
+            end = next((s for s in starts[n + 1:] if re.search(r"\d", line[start:s])), len(line))
+            segment = line[start:end]
+            first_digit = re.search(r"[-€$£]?\d", segment)
+            if not first_digit:
+                continue
+            label = re.sub(r"\s+", " ", segment[: first_digit.start()]).strip(" :")
+            # pas de libellé, total d'unités, ou phrase (conditions générales : « montants quelconques dus… »)
+            if not label or _UNITS_LABEL_RE.search(label) or len(label) > MAX_TOTAL_LABEL_CHARS:
+                continue
+            # le montant est le dernier nombre du morceau (« Total No. cmmde.: 0120301404 30 1.050,30 »)
+            for value in _last_amounts(segment[first_digit.start():]):
+                if (label, value) not in seen:
+                    seen.add((label, value))
+                    out.append(PrintedTotal(label, value, _kind(label), re.sub(r"\s+", " ", line).strip()))
+    return out
+
+
+def _close(a: float, b: float, abs_tol: float, rel_tol: float) -> bool:
+    return abs(a - b) <= max(abs_tol, rel_tol * abs(b))
+
+
+def best_total(totals: list[PrintedTotal], expected: float) -> Optional[PrintedTotal]:
+    """Total imprimé qui correspond au total calculé (HT de préférence, puis le dernier imprimé) ; None si aucun."""
+    matching = [t for t in totals if _close(expected, t.value, TOTAL_ABS_TOL, TOTAL_REL_TOL)]
+    order = {KIND_HT: 0, KIND_OTHER: 1, KIND_TTC: 2, KIND_TAX: 3}
+    if not matching:
+        return None
+    best_kind = min(order[t.kind] for t in matching)
+    return [t for t in matching if order[t.kind] == best_kind][-1]  # « Montant total HT » après « Sous-total »
+
+
+def total_for_label(totals: list[PrintedTotal], label: str) -> Optional[PrintedTotal]:
+    """Total imprimé dont le libellé est celui du modèle (`total_label`, ex. « Montant total HT ») : le dernier trouvé."""
+    target = normalize_label(label)
+    if not target:
+        return None
+    exact = [t for t in totals if normalize_label(t.label) == target]
+    return (exact or [t for t in totals if target in normalize_label(t.label)] or [None])[-1]
+
+
+def units_for_label(text: str, label: str) -> Optional[int]:
+    """Total d'unités imprimé après le libellé du modèle (`units_label`, ex. « Nombre de paires ») ; None si absent."""
+    words = str(label or "").strip().rstrip(":").split()
+    if not words:
+        return None
+    pattern = re.compile(r"\s+".join(map(re.escape, words)) + r"\s*:?\s*(\d{1,6})(?![\d.,])", re.I)
+    found = pattern.findall(str(text or ""))
+    return int(found[-1]) if found else None
+
+
+def line_total(item: LineItem) -> Optional[float]:
+    """Total d'une ligne : imprimé, sinon Qté × PU Net ; None si impossible."""
+    if item.total is not None:
+        return item.total
+    if item.unit_price_net is not None and item.qty:
+        return round(item.qty * item.unit_price_net, 2)
+    return None
+
+
+def fees(analysis: Analysis) -> list[Fee]:
+    """Frais de la facture, exclus du CSV mais comptés dans le total imprimé : lignes de frais retirées
+    (« Delivery Charge… ») et lignes ignorées du tableau dont le libellé est un frais (« Shipment » puis « 1 120.00 120.00 »)."""
+    out = [Fee(i.description, line_total(i) or 0.0) for i in analysis.fees]
+    trace = analysis.table_trace
+    lines = trace.lines if trace else []
+    for n, lt in enumerate(lines):
+        if lt.role != ROLE_IGNORED or not NON_PRODUCT_RE.match(lt.text):
+            continue
+        # montant sur la même ligne, sinon sur les lignes ignorées qui suivent (même page, 2 au plus)
+        for nxt in [lt, *lines[n + 1 : n + 3]]:
+            if nxt is not lt and (nxt.page != lt.page or nxt.role != ROLE_IGNORED):
+                break
+            amounts = [v for v in (parse_amount(t) for t in nxt.text.split()) if v is not None]
+            if amounts:
+                out.append(Fee(lt.text.strip(), amounts[-1], lt.page))
+                break
+    return out
+
+
+# ----------------------------- Contrôles -----------------------------
+def _ratio(n: int, total: int) -> str:
+    return f"{n}/{total} ({100 * n / total:.0f} %)" if total else "0/0"
+
+
+def _article_like(text: str) -> bool:
+    """Ligne qui ressemble à un article : courte, un code avec lettres et chiffres (pas un code-barres) et au moins un montant."""
+    tokens = text.split()
+    if len(tokens) > MAX_ARTICLE_WORDS:
+        return False
+    has_sku = any(_SKU_LIKE_RE.match(t) and not BARCODE_RE.match(t) and parse_amount(t) is None for t in tokens)
+    return has_sku and any(parse_amount(t) is not None for t in tokens)
+
+
+def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str = "") -> list[Check]:
+    items, checks = a.items, []
+    n = len(items)
+    checks.append(Check("items", "Articles lus", STATUS_OK if n else STATUS_BLOCKING, f"{n} ligne(s)" if n else "aucun article lu"))
+    if not n:
+        return checks
+
+    # total des lignes (+ frais) = total HT imprimé
+    fee_list = fees(a)
+    totals = [line_total(i) for i in items]
+    missing = sum(1 for t in totals if t is None)
+    computed = round(sum(t for t in totals if t is not None) + sum(f.amount for f in fee_list), 2)
+    fee_txt = f" (dont {sum(f.amount for f in fee_list):.2f} € de frais)" if fee_list else ""
+    if printed_total is None:
+        checks.append(Check("total", "Total HT", STATUS_WARNING, f"contrôle impossible : aucun total imprimé choisi ; lignes = {computed:.2f} €{fee_txt}"))
+    elif missing:
+        checks.append(Check("total", "Total HT", STATUS_BLOCKING, f"{missing} ligne(s) sans total ni prix : impossible de comparer au total imprimé"))
+    else:
+        ok = _close(computed, printed_total, TOTAL_ABS_TOL, TOTAL_REL_TOL)
+        checks.append(Check(
+            "total", "Total HT", STATUS_OK if ok else STATUS_BLOCKING,
+            f"lignes = {computed:.2f} €{fee_txt}, facture = {printed_total:.2f} €" + ("" if ok else f" (écart {computed - printed_total:+.2f} €)"),
+        ))
+
+    # unités lues = unités annoncées
+    # libellé du modèle s'il est renseigné (« Nombre de paires »), sinon les libellés courants (« Total units »…)
+    units, declared = sum(i.qty for i in items), units_for_label(a.text, units_label) if units_label else a.declared_units
+    if declared is None:
+        checks.append(Check("units", "Unités", STATUS_WARNING, f"{units} lues ; total d'unités non imprimé : non vérifiable"))
+    else:
+        checks.append(Check("units", "Unités", STATUS_OK if units == declared else STATUS_BLOCKING, f"{units} lues, {declared} annoncées"))
+
+    # quantités entières et positives
+    bad_qty = [i.sku for i in items if i.qty <= 0 or any(w.startswith("Quantité non entière") for w in i.warnings)]
+    checks.append(Check("qty", "Quantités", STATUS_BLOCKING if bad_qty else STATUS_OK,
+                        f"nulle ou non entière : {', '.join(bad_qty[:5])}" if bad_qty else "toutes entières et positives"))
+
+    # lignes sans alerte (une alerte sur ce qui est IMPRIMÉ, ex. taille ambiguë, n'est pas une erreur de lecture du modèle)
+    reading = lambda i: [w for w in i.warnings if not w.startswith(PRINTED_DATA_WARNINGS)]  # noqa: E731
+    clean = sum(1 for i in items if not reading(i))
+    status = STATUS_OK if clean == n else STATUS_WARNING if clean >= MIN_CLEAN_RATIO * n else STATUS_BLOCKING
+    checks.append(Check("clean", "Lignes sans alerte", status, _ratio(clean, n)))
+    printed = [i.sku for i in items if len(reading(i)) < len(i.warnings)]
+    if printed:
+        checks.append(Check("printed", "Données à vérifier sur la facture", STATUS_WARNING,
+                            f"{len(printed)} ligne(s), ex. taille ambiguë : {', '.join(dict.fromkeys(printed[:5]))}"))
+
+    # Qté × PU Net ≈ Total
+    full = [i for i in items if i.qty and i.unit_price_net is not None and i.total is not None]
+    good = sum(1 for i in full if _close(i.qty * i.unit_price_net, i.total, LINE_ABS_TOL, LINE_REL_TOL))
+    if full:
+        status = STATUS_OK if good == len(full) else STATUS_WARNING if good >= MIN_ARITHMETIC_RATIO * len(full) else STATUS_BLOCKING
+        checks.append(Check("arithmetic", "Qté × PU Net = Total", status, _ratio(good, len(full))))
+    else:
+        checks.append(Check("arithmetic", "Qté × PU Net = Total", STATUS_WARNING, "non vérifiable (prix ou total absents)"))
+
+    # pages et lignes oubliées
+    trace = a.table_trace
+    lines = trace.lines if trace else []
+    item_pages = sorted({lt.page for lt in lines if lt.role == ROLE_ITEM})
+    if item_pages:
+        missed = [p for p in range(item_pages[0], item_pages[-1] + 1) if p not in item_pages
+                  and any(_article_like(lt.text) for lt in lines if lt.page == p and lt.role in (ROLE_IGNORED, ROLE_OUTSIDE))]
+        after = [p for p in range(item_pages[-1] + 1, len(a.pages) + 1)
+                 if sum(1 for lt in lines if lt.page == p and _article_like(lt.text)) >= 3]
+        status = STATUS_BLOCKING if missed else STATUS_WARNING if after else STATUS_OK
+        detail = f"articles lus sur {len(item_pages)} page(s) sur {len(a.pages)}"
+        if missed:
+            detail += f" ; page(s) {', '.join(map(str, missed))} : tableau non lu"
+        elif after:
+            detail += f" ; page(s) {', '.join(map(str, after))} après le tableau : lignes qui ressemblent à des articles"
+        checks.append(Check("pages", "Pages lues", status, detail))
+    orphans = [lt for lt in lines if lt.role == ROLE_IGNORED and not lt.detail.startswith("ligne d'information")
+               and _article_like(lt.text) and not NON_PRODUCT_RE.match(lt.text)]
+    checks.append(Check(
+        "orphans", "Lignes oubliées dans le tableau", STATUS_BLOCKING if orphans else STATUS_OK,
+        "; ".join(f"p{lt.page} « {lt.text[:60]} »" for lt in orphans[:5]) if orphans else "aucune",
+    ))
+
+    # avertissements de confort
+    short = [i.sku for i in items if len((i.description or "").strip()) < MIN_DESCRIPTION_CHARS]
+    if short:
+        checks.append(Check("descriptions", "Désignations", STATUS_WARNING, f"vides ou très courtes : {', '.join(dict.fromkeys(short[:5]))}"))
+    split = {i.sku for i in items if any(w.startswith("Somme des tailles") for w in i.warnings)}
+    if split:
+        checks.append(Check("sizes", "Tailles", STATUS_WARNING, f"somme des tailles ≠ Qté : {', '.join(sorted(split)[:5])}"))
+    if all(i.public_price is None for i in items):
+        checks.append(Check("public_price", "Prix de vente", STATUS_WARNING, "aucun prix public sur la facture : prix de vente vide dans le CSV"))
+    return checks
+
+
+def _supplier_checks(a: Analysis, match: str, name: str, own: Iterable[str], templates: dict[str, dict], replacing: bool) -> list[Check]:
+    checks: list[Check] = []
+    others = {n: t for n, t in templates.items() if not (replacing and n.strip().lower() == name.strip().lower())}
+    match = match.strip()
+    if not match:
+        checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_WARNING,
+                            "aucun : l'application ne pourra pas vérifier qu'un PDF vient bien de ce fournisseur"))
+    elif is_own(match, own):
+        checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_BLOCKING, f"« {match} » est le nôtre (Wall Street), pas celui du fournisseur"))
+    elif not supplier_in_text(match, a.text):
+        checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_BLOCKING, f"« {match} » ne figure pas dans ce PDF"))
+    else:
+        clash = next((n for n, t in others.items() if t.get("match") and squash(t["match"]) == squash(match)), None)
+        checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_BLOCKING if clash else STATUS_OK,
+                            f"« {match} » déjà utilisé par le modèle {clash}" if clash else f"« {match} » trouvé dans le PDF"))
+    if not name.strip():
+        checks.append(Check("name", "Nom du modèle", STATUS_BLOCKING, "nom du fournisseur requis"))
+    elif name.strip().lower() in {n.strip().lower() for n in others}:
+        checks.append(Check("name", "Nom du modèle", STATUS_BLOCKING, f"« {name.strip()} » existe déjà : confirmez le remplacement ou changez le nom"))
+    else:
+        checks.append(Check("name", "Nom du modèle", STATUS_OK, name.strip()))
+    return checks
+
+
+def quality_report(
+    analysis: Analysis,
+    *,
+    printed_total: Optional[float] = None,
+    match: str = "",
+    name: str = "",
+    own: Iterable[str] = (),
+    templates: Optional[dict[str, dict]] = None,
+    replacing: bool = False,
+    units_label: str = "",
+) -> QualityReport:
+    """Contrôles avant enregistrement d'un modèle lu sur `analysis` (le PDF exemple lu avec ce modèle).
+
+    `printed_total` = total HT imprimé confirmé par l'utilisateur ; `templates` = modèles déjà enregistrés
+    (conflits de nom et de n° de TVA) ; `replacing` = l'utilisateur remplace le modèle existant du même nom ;
+    `units_label` = libellé du total d'unités propre au fournisseur (option `units_label` du modèle).
+    """
+    own = list(own)
+    return QualityReport([*_supplier_checks(analysis, match, name, own, templates or {}, replacing),
+                          *_table_checks(analysis, printed_total, units_label)])

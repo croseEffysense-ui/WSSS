@@ -1,10 +1,11 @@
 # Facture / BL fournisseur → CSV Shopify
 
-Application Streamlit qui convertit un PDF fournisseur (facture ou bon de livraison) en CSV d'import Shopify,
-et rapproche un Bon de Commande (PO) d'un Bon de Livraison (BL).
+Application Streamlit qui convertit un PDF fournisseur (facture ou bon de livraison) en CSV d'import Shopify.
 
 ## Parcours utilisateur
-1. **Déposer** le PDF et choisir le **format fournisseur** (ou laisser la détection automatique) → 2. **Vérifier** les lignes dans un tableau éditable (indicateurs et alertes) → 3. **Télécharger** le CSV. L'onglet *Rapprochement* compare un PO et un BL ligne par ligne.
+1. **Choisir** le modèle de facture du fournisseur sur l'accueil (grille de logos, ou « Détection automatique ») → 2. **Déposer** le PDF : un contrôle vérifie que le n° de TVA du modèle figure dans le PDF et signale, avec un bouton pour basculer, un autre fournisseur reconnu (l'alerte ne bloque jamais) → 3. **Vérifier** les lignes dans un tableau éditable (indicateurs et alertes) → 4. **Télécharger** le CSV. « ← Changer de modèle » ramène à l'accueil.
+
+**Nouveau fournisseur** : case « ➕ Créer un nouveau modèle ». Un assistant en 6 écrans (facture exemple → fournisseur et n° de TVA → colonnes du tableau, avec un aperçu de la page → tailles → vérification chiffrée → enregistrement) propose le modèle tout seul et bloque l'enregistrement tant que la facture n'est pas lue correctement (total HT, unités, pages, lignes oubliées, n° de TVA). Une 2ᵉ facture du même fournisseur peut confirmer le modèle. En cas d'échec, « 🆘 Je n'y arrive pas » télécharge un dossier de diagnostic (anonymisable) à envoyer à l'administrateur. « ✏️ Modifier ce modèle avec cette facture » (écran d'analyse) rouvre l'assistant sur un modèle existant. Les logos s'ajoutent dans `assets/logos/<nom-du-fournisseur>.png` (sinon : initiales).
 
 ## Lancer
 ```bash
@@ -16,17 +17,23 @@ pytest            # tests
 
 ## Structure
 ```
-app.py                      # interface Streamlit (2 onglets)
+app.py                      # interface Streamlit (accueil : choix du modèle, puis analyse de la facture)
+assets/logos/               # logos des fournisseurs (nom = slug du fournisseur, ex. vans-vf-france.png)
 converter/
   storage.py                # backends de config : JSON local / Google Sheets
   logs.py / diagnostics.py  # journalisation (secrets masqués) / diagnostic pas à pas
   analysis.py               # essaie toutes les méthodes de lecture et retient la plus cohérente
   table_parser.py           # lecture par colonnes (position des mots + en-têtes du tableau)
   pdf_parser.py             # lecture « colonnes de fin de ligne » (SKU AAA-BBB-1234)
-  debug_ui.py               # mode debug : ce que l'app lit dans le PDF + création de modèle
+  debug_ui.py               # mode debug : ce que l'app lit dans le PDF
+  template_wizard_ui.py     # assistant « Créer / Modifier un modèle » (6 écrans)
+  template_builder.py       # proposition automatique d'un modèle (proposer puis mesurer)
+  identifiers.py / quality.py  # n° de TVA du fournisseur / contrôles avant enregistrement
+  page_image.py / diagnostic_bundle.py  # aperçu annoté / dossier de diagnostic
   normalizer.py             # règles métier : marque, type, titre, options, prix, poids
   shopify_builder.py        # lignes -> CSV (colonnes du template, variantes, consolidation)
-  reconciliation.py         # PO vs BL
+  logos.py                  # cartes de l'accueil, résolution des logos, pastille d'initiales
+  model_check.py            # contrôle du modèle choisi (n° de TVA, autre fournisseur reconnu)
   formats.py                # formats de factures par fournisseur (colonnes, validation)
   config.py / models.py
 config/                     # À COMPLÉTER (voir ci-dessous)
@@ -68,7 +75,17 @@ Limite : les PDF scannés (images sans texte) demandent un OCR préalable.
 
 **Colonnes de fin de ligne** : un format décrit les colonnes chiffrées de la fin d'une ligne article, **de gauche à droite** (jusqu'à 5 : Qté, PU HT (brut), PU Net, Total, Prix public TTC ; la Qté est obligatoire).
 
-**Paramètres ⚙️ → Configuration application → Modèles de facture** : ajoutez une ligne par fournisseur (nom + *Colonne 1…5*), modifiez ou supprimez-en, puis **💾 Enregistrer**. Les formats enregistrés alimentent la liste **« Format fournisseur »** (conversion et rapprochement PO/BL) et la détection automatique. Les 4 formats fournis sont des exemples : renommez-les au nom de vos fournisseurs.
+**Paramètres ⚙️ → Configuration application → Modèles de facture** : ajoutez une ligne par fournisseur (nom + *Colonne 1…5*), modifiez ou supprimez-en, puis **💾 Enregistrer**. Les formats enregistrés forment la grille de l'accueil (dans l'ordre de la config) et alimentent la détection automatique. Les 4 formats fournis sont des exemples : renommez-les au nom de vos fournisseurs.
+
+**Logo** : champ facultatif `logo` de chaque format (colonne `logo` de l'onglet `supplier_formats`) = nom du fichier dans `assets/logos/` (.png, .jpg, .webp). Vide ou absent : le fichier nommé d'après le fournisseur (`Santa Cruz (Shiner)` → `santa-cruz-shiner.jpg`), sinon une pastille avec ses initiales. Les logos sont recadrés automatiquement au même format.
+
+**Options avancées d'un modèle** (facultatives ; vide = lecture automatique) — colonnes du même nom dans l'onglet `supplier_formats`, listes séparées par « ; » :
+- `item_layout` : `stacked` quand chaque article tient sur plusieurs lignes (référence, puis tailles, puis quantités et prix : ex. Obey) ; vide = une ligne par article ;
+- `size_layout` : disposition des tailles, `grid` (grille sous l'article, avec libellés « Taille: / Quantité: » ou sans : « XXS XS S M » puis les quantités alignées), `pairs` (« 40 / 1 » dans une colonne), `column` (une taille par ligne), `none` ;
+- `sku_prefix` : libellé devant la référence dans la désignation (« Art.-Nr. ») ; `table` accepte aussi `SKU / Référence = Article + Couleur` (référence recollée par un tiret) et `Code-barres (EAN) = EAN` ;
+- `decimal` : `,` ou `.` quand « 1,234 » est ambigu ;
+- `ignore_lines` : textes des lignes du tableau à ignorer (mots entiers) ; `page_break_labels` : lignes de report de page (« À reporter ») qui ne ferment pas le tableau ;
+- `total_label` / `units_label` : libellés du total HT et du total d'unités imprimés (contrôles avant enregistrement) ; `reference` : lignes, unités et total de la facture exemple.
 
 Dans Google Sheets : onglet `supplier_formats` (colonnes `name`, `columns`, `notes`) ; `columns` est une liste séparée par des virgules, p. ex. `Qté, PU Net, Total` (variantes acceptées : `qty`, `quantité`, `pu ht`, `prix public`…).
 

@@ -12,7 +12,8 @@ import streamlit as st
 
 from .config import get_store, load_json, save_json
 from .formats import (
-    FIELD_LABELS, MAX_COLUMNS, TABLE_FIELDS, field_key, normalize_label, profiles_from_doc, validate_format, validate_table,
+    FIELD_LABELS, MAX_COLUMNS, TABLE_FIELDS, field_key, keep_hidden_fields, normalize_label, profiles_from_doc, validate_format,
+    validate_table,
 )
 from .normalizer import as_list
 from .sizes import DOC_SIZES, SIZE_SYSTEMS, chart_names, size_key, validate_charts
@@ -454,7 +455,7 @@ def _templates_editor(doc: dict) -> None:
     st.caption(
         "Pour chaque information, recopiez l'en-tête de la colonne tel qu'il est écrit sur la facture "
         "(ex. Qté → « Quantité Totale », PU Net → « Prix Net »). Le plus simple : déposez une facture puis "
-        "utilisez « ➕ Créer un modèle fournisseur » affiché sous le PDF. **Identifiant** = texte présent sur les factures "
+        "utilisez « ➕ Créer un modèle fournisseur » affiché sous le PDF en 🐞 mode debug. **Identifiant** = texte présent sur les factures "
         "de ce fournisseur (nom, n° de TVA) pour que la détection automatique le choisisse. **Tailles** = système "
         "des tailles de ses factures (vide = déjà FR/EU) ; **Tableau tailles** = correspondances à utiliser quand le "
         "type de produit n'est pas reconnu (ex. fournisseur de chaussures)."
@@ -503,7 +504,7 @@ def _templates_editor(doc: dict) -> None:
                    if not _is_template(f) and str(f.get("name", "")).lower() in names]
         if errors:
             _show_errors(errors)
-        elif _save(DOC_FORMATS, {**doc, "formats": [*(f for f in doc.get("formats", []) if not _is_template(f)), *templates]}, doc):
+        elif _save(DOC_FORMATS, {**doc, "formats": keep_hidden_fields(doc.get("formats", []), [*(f for f in doc.get("formats", []) if not _is_template(f)), *templates])}, doc):
             st.rerun(scope="fragment")
 
 
@@ -554,7 +555,7 @@ def _formats_tab() -> None:
     st.caption(
         "**Colonne 1 → 5** = colonnes numériques à la fin d'une ligne article, "
         "**de gauche à droite** comme sur la facture (laissez vide les cases inutilisées). "
-        "Le format est ensuite proposé dans la liste « Format fournisseur » lors de l'analyse d'un PDF."
+        "Le format est ensuite proposé sur la page d'accueil (une carte par format)."
     )
     rows = []
     for f in (f for f in doc.get("formats", []) if not _is_template(f)):
@@ -586,7 +587,7 @@ def _formats_tab() -> None:
         errors += [f"« {f['name']} » existe déjà comme modèle par en-têtes" for f in formats if f["name"].lower() in names]
         if errors:
             _show_errors(errors)
-        elif _save(DOC_FORMATS, {**doc, "formats": [*formats, *templates]}, doc):
+        elif _save(DOC_FORMATS, {**doc, "formats": keep_hidden_fields(doc.get("formats", []), [*formats, *templates])}, doc):
             st.rerun(scope="fragment")
 
 

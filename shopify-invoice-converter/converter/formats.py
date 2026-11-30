@@ -34,7 +34,29 @@ TABLE_FIELDS: dict[str, str] = {
     **FIELD_LABELS,
     # répartition par taille « 40 / 1  42 / 2 » (ou une seule taille par ligne) : une ligne par taille
     "sizes": "Tailles / Quantités",
+    "barcode": "Code-barres (EAN)",  # colonne dédiée ; sinon un EAN est cherché dans la désignation
 }
+# champs dont l'en-tête peut réunir plusieurs colonnes : « Produit + Couleur », « Article + Couleur » (SKU recollé par un tiret)
+MULTI_COLUMN_FIELDS = ("description", "sku")
+
+# Options facultatives d'un modèle par en-têtes (vide = comportement automatique, celui des modèles existants)
+SIZE_LAYOUTS: dict[str, str] = {
+    "": "automatique",
+    "grid": "grille Taille / Quantité sous l'article (avec ou sans libellés : « XXS XS S M » puis les quantités)",
+    "pairs": "paires « taille / qté » dans une colonne",
+    "column": "une taille par ligne dans une colonne",
+    "none": "pas de tailles",
+}
+DECIMALS: dict[str, str] = {"": "automatique", ",": "virgule (1.234,56)", ".": "point (1,234.56)"}
+LIST_OPTIONS = ("ignore_lines", "page_break_labels")  # listes de textes (« ; » dans le Google Sheet)
+ITEM_LAYOUTS: dict[str, str] = {
+    "": "une ligne par article (référence et quantité sur la même ligne)",
+    "stacked": "article sur plusieurs lignes : la référence, puis les quantités et prix sur une ligne suivante",
+}
+TEXT_OPTIONS = ("size_layout", "sku_prefix", "decimal", "total_label", "units_label", "item_layout")
+REFERENCE_KEYS: dict[str, str] = {"lines": "lignes", "units": "unités", "total": "total"}
+# champs absents des éditeurs de Paramètres : reportés tels quels quand ces éditeurs enregistrent
+HIDDEN_FIELDS = ("logo", *TEXT_OPTIONS, *LIST_OPTIONS, "reference")
 
 # Variantes acceptées quand le format est saisi à la main (ex. dans Google Sheets)
 _ALIASES: dict[str, str] = {
@@ -51,6 +73,8 @@ _TABLE_ALIASES: dict[str, str] = {
     "sku": "sku", "sku reference": "sku", "reference": "sku", "ref": "sku",
     "description": "description", "designation": "description",
     "sizes": "sizes", "tailles quantites": "sizes", "taille quantite": "sizes", "tailles": "sizes", "taille": "sizes",
+    "barcode": "barcode", "code barres ean": "barcode", "code barres": "barcode", "code barre": "barcode", "ean": "barcode",
+    "gencod": "barcode",
 }
 
 
@@ -200,6 +224,7 @@ def formats_from_doc(doc: dict) -> tuple[dict[str, list[str]], dict[str, dict], 
             system = str(entry.get("size_system") or "").strip().upper()
             if system and system not in SIZE_SYSTEMS:
                 errors.append(f"système de tailles « {system} » inconnu (permis : vide = FR/EU, {', '.join(SIZE_SYSTEMS)})")
+            errors += validate_options(entry)
         else:
             columns = [str(c) for c in entry.get("columns", [])]
             errors = validate_format(name, columns)
@@ -218,6 +243,7 @@ def formats_from_doc(doc: dict) -> tuple[dict[str, list[str]], dict[str, dict], 
                 # si la désignation ne contient ni marque ni type reconnus (fournisseur = la marque, fournisseur de chaussures…)
                 "default_vendor": str(entry.get("default_vendor") or "").strip(),
                 "default_type": str(entry.get("default_type") or "").strip(),
+                **template_options(entry),  # options facultatives : présentes seulement si renseignées
             }
         else:
             profiles[name] = columns
@@ -232,12 +258,112 @@ def profiles_from_doc(doc: dict) -> tuple[dict[str, list[str]], list[str]]:
 
 def upsert_template(
     doc: dict, name: str, table: dict[str, str], match: str = "", notes: str = "", size_system: str = "", size_chart: str = "",
-    default_vendor: str = "", default_type: str = "",
+    default_vendor: str = "", default_type: str = "", options: Optional[dict] = None,
 ) -> dict:
-    """Ajoute (ou remplace, même nom sans tenir compte de la casse) un modèle par en-têtes ; retourne le nouveau doc."""
+    """Ajoute (ou remplace, même nom sans tenir compte de la casse) un modèle par en-têtes ; retourne le nouveau doc.
+
+    `options` = options facultatives (size_layout, ignore_lines…, voir template_options) ; le logo existant est conservé.
+    """
     entry = {"name": name.strip(), "table": {k: v for k, v in table.items() if str(v).strip()}, "match": match.strip()}
     entry.update({k: v.strip() for k, v in (("size_system", size_system.upper()), ("size_chart", size_chart),
                                            ("default_vendor", default_vendor), ("default_type", default_type)) if v.strip()})
+    entry.update(template_options(options or {}))
     entry["notes"] = notes
     formats = [f for f in doc.get("formats", []) if str(f.get("name", "")).strip().lower() != name.strip().lower()]
-    return {**doc, "formats": [*formats, entry]}
+    return {**doc, "formats": keep_logos(doc.get("formats", []), [*formats, entry])}
+
+
+def keep_logos(old_formats: list[dict], new_formats: list[dict]) -> list[dict]:
+    """Reporte le champ `logo` des anciens formats sur les nouveaux de même nom (casse ignorée).
+
+    Les éditeurs de formats reconstruisent chaque entrée sans le logo : sans ce report, il serait effacé à l'enregistrement.
+    """
+    return keep_hidden_fields(old_formats, new_formats, ("logo",))
+
+
+def keep_hidden_fields(old_formats: list[dict], new_formats: list[dict], keys: tuple[str, ...] = HIDDEN_FIELDS) -> list[dict]:
+    """Reporte les champs `keys` des anciens formats sur les nouveaux de même nom quand ils y manquent (casse ignorée).
+
+    Les éditeurs de Paramètres n'affichent ni le logo ni les options avancées : sans ce report, ils seraient effacés.
+    """
+    old = {str(f.get("name", "")).strip().lower(): f for f in old_formats}
+    out = []
+    for f in new_formats:
+        prev = old.get(str(f.get("name", "")).strip().lower(), {})
+        missing = {k: prev[k] for k in keys if _filled(prev.get(k)) and not _filled(f.get(k))}
+        out.append({**f, **missing} if missing else f)
+    return out
+
+
+def _filled(value) -> bool:
+    return bool(value) if isinstance(value, (list, dict)) else bool(str(value or "").strip())
+
+
+# ----------------------------- Options facultatives d'un modèle -----------------------------
+def _text_list(value) -> list[str]:
+    """Liste de textes : liste JSON, ou texte séparé par « ; » (Google Sheet)."""
+    items = value if isinstance(value, list) else str(value or "").split(";")
+    return [str(v).strip() for v in items if str(v).strip()]
+
+
+def reference_from_text(text) -> dict:
+    """« lignes = 6 ; unités = 7 ; total = 322.34 » (ou dict) -> {"lines": 6, "units": 7, "total": 322.34}."""
+    if isinstance(text, dict):
+        raw = {k: text.get(k) for k in REFERENCE_KEYS if k in text}
+    else:
+        labels = {normalize_label(v): k for k, v in REFERENCE_KEYS.items()}
+        raw = {}
+        for part in str(text or "").split(";"):
+            key, sep, value = part.partition("=")
+            if sep and normalize_label(key) in labels:
+                raw[labels[normalize_label(key)]] = value.strip()
+    out: dict = {}
+    for k, v in raw.items():
+        try:
+            out[k] = float(str(v).replace(",", ".")) if k == "total" else int(str(v))
+        except ValueError:
+            continue  # valeur illisible : ignorée (information de diagnostic seulement)
+    return out
+
+
+def reference_to_text(reference: dict) -> str:
+    """{"lines": 6, "units": 7, "total": 322.34} -> « lignes = 6 ; unités = 7 ; total = 322.34 »."""
+    return " ; ".join(f"{REFERENCE_KEYS[k]} = {reference[k]}" for k in REFERENCE_KEYS if k in (reference or {}))
+
+
+def template_options(entry: dict) -> dict:
+    """Options facultatives renseignées d'un format ; clés absentes si vides : les modèles existants restent identiques.
+
+    size_layout : disposition des tailles (SIZE_LAYOUTS) ; sku_prefix : libellé devant la référence dans la désignation
+    (« Art.-Nr. ») ; decimal : séparateur décimal ; total_label / units_label : libellés du total HT et du total d'unités
+    imprimés ; ignore_lines : textes des lignes du tableau à ignorer ; page_break_labels : lignes de report de page qui ne
+    ferment pas le tableau ; reference : lignes, unités et total de la facture exemple (diagnostic).
+    """
+    out: dict = {}
+    for key in TEXT_OPTIONS:
+        value = str(entry.get(key) or "").strip()
+        if value:
+            out[key] = value.lower() if key in ("size_layout", "item_layout") else value
+    for key in LIST_OPTIONS:
+        values = _text_list(entry.get(key))
+        if values:
+            out[key] = values
+    reference = reference_from_text(entry.get("reference"))
+    if reference:
+        out["reference"] = reference
+    return out
+
+
+def validate_options(entry: dict) -> list[str]:
+    """Erreurs des options facultatives d'un modèle (liste vide = valides)."""
+    opts = template_options(entry)
+    errors: list[str] = []
+    if opts.get("size_layout", "") not in SIZE_LAYOUTS:
+        errors.append(f"disposition des tailles « {opts['size_layout']} » inconnue (permises : vide, {', '.join(k for k in SIZE_LAYOUTS if k)})")
+    if opts.get("item_layout", "") not in ITEM_LAYOUTS:
+        errors.append(f"disposition des articles « {opts['item_layout']} » inconnue (permises : vide, stacked)")
+    if opts.get("decimal", "") not in DECIMALS:
+        errors.append(f"séparateur décimal « {opts['decimal']} » inconnu (permis : vide, « , » ou « . »)")
+    if opts.get("size_layout") in ("pairs", "column") and not str((entry.get("table") or {}).get("sizes") or "").strip():
+        errors.append("tailles en colonne : indiquez l'en-tête de la colonne « Tailles / Quantités »")
+    return errors

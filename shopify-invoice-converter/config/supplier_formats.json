@@ -3,6 +3,7 @@
   "formats": [
     {
       "name": "Adidas",
+      "logo": "adidas.webp",
       "table": {
         "sku": "Numéro d'Article",
         "description": "Description de l'Article",
@@ -19,6 +20,7 @@
     },
     {
       "name": "Encore",
+      "logo": "encore.png",
       "table": {
         "sku": "Style-Code",
         "description": "Produit + Couleur",
@@ -34,6 +36,7 @@
     },
     {
       "name": "Carhartt WIP",
+      "logo": "carhartt-wip.webp",
       "table": {
         "sku": "No. Article",
         "description": "Désignation",
@@ -47,6 +50,7 @@
     },
     {
       "name": "Vans (VF France)",
+      "logo": "vans-vf-france.png",
       "table": {
         "sku": "Article",
         "description": "Description/Reférenc-",
@@ -62,6 +66,7 @@
     },
     {
       "name": "VPM",
+      "logo": "vpm.png",
       "table": {
         "description": "Product / Service",
         "qty": "Quantity",
@@ -74,6 +79,7 @@
     },
     {
       "name": "Santa Cruz (Shiner)",
+      "logo": "santa-cruz-shiner.jpg",
       "table": {
         "sku": "Code",
         "description": "Description",
@@ -86,6 +92,7 @@
     },
     {
       "name": "V7",
+      "logo": "v7.jpg",
       "table": {
         "sku": "Réf.",
         "description": "Désignation",

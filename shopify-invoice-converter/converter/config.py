@@ -9,11 +9,12 @@ import pandas as pd
 
 from .formats import formats_from_doc, profiles_from_doc
 from .sizes import chart_names, validate_charts
-from .storage import DOC_FORMATS, VALID_KINDS, ConfigStore, LocalJsonStore
+from .storage import DEFAULT_OWN_IDENTIFIERS, DOC_FORMATS, DOC_RULES, VALID_KINDS, ConfigStore, LocalJsonStore
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 CONFIG_DIR = BASE_DIR / "config"
 DEFAULT_TEMPLATE = BASE_DIR / "data" / "product_template.csv"
+LOGO_DIR = BASE_DIR / "assets" / "logos"  # logos des fournisseurs (page d'accueil)
 
 # Paramètres fixes issus des règles métier
 TAG_NEW = "nouveautés"
@@ -58,6 +59,12 @@ def load_formats() -> tuple[dict[str, list[str]], dict[str, dict], list[str]]:
     return formats_from_doc(load_json(DOC_FORMATS))
 
 
+def own_identifiers(rules: Optional[dict] = None) -> list[str]:
+    """Nos identifiants (n° de TVA, domaine) : jamais proposés comme ceux d'un fournisseur."""
+    rules = load_json(DOC_RULES) if rules is None else rules
+    return [str(i).strip() for i in rules.get("own_identifiers", DEFAULT_OWN_IDENTIFIERS) if str(i).strip()]
+
+
 def config_health(
     rules: dict, mapping: dict, collections: dict, formats: Optional[dict] = None, sizes: Optional[dict] = None
 ) -> list[str]:
@@ -80,6 +87,8 @@ def config_health(
         missing = [f"{who} → « {chart} »" for who, chart in used if chart and chart.lower() not in known]
         if missing:
             issues.append(f"3 · Tailles : tableau(x) introuvable(s) : {', '.join(missing)}")
+    if "own_identifiers" in rules and not own_identifiers(rules):
+        issues.append("Réglages : aucun de nos identifiants (n° de TVA, domaine) : le nôtre pourrait être pris pour celui d'un fournisseur")
     if not rules.get("brands"):
         issues.append("1 · Marques : aucune marque définie")
     missing = [r["type_key"] for r in rules.get("product_types", []) if not mapping.get(r["type_key"])]

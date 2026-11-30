@@ -35,6 +35,7 @@ Le traitement est **100 % déterministe** (regex + règles de config) : aucun ap
 ```text
 shopify-invoice-converter/
 ├── app.py                          # Point d'entrée Streamlit (UI + orchestration)
+├── assets/logos/                   # Logos des fournisseurs (page d'accueil)
 ├── converter/                      # Package métier
 │   ├── __init__.py
 │   ├── config.py                   # Constantes, façade load/save vers le backend actif, `load_profiles`, colonnes template
@@ -48,7 +49,14 @@ shopify-invoice-converter/
 │   ├── pdf_parser.py               # PDF -> lignes articles
 │   ├── normalizer.py               # Règles métier : LineItem -> Product
 │   ├── shopify_builder.py          # Product -> DataFrame au format Shopify
-│   └── reconciliation.py           # Rapprochement PO / BL
+│   ├── logos.py                    # Cartes de l'accueil, logos, pastille d'initiales (Pillow, pur)
+│   ├── model_check.py              # Contrôle du modèle choisi : n° de TVA, autre fournisseur reconnu (pur)
+│   ├── identifiers.py              # N° de TVA (espacé, coupé, reconstitué du SIREN), SIREN, domaines ; les nôtres exclus (pur)
+│   ├── quality.py                  # Contrôles avant enregistrement d'un modèle : totaux imprimés, frais, seuils (pur)
+│   ├── template_builder.py         # Proposition automatique d'un modèle à partir d'une facture exemple (pur)
+│   ├── page_image.py               # Aperçu annoté d'une page (colonnes colorées, en-tête, articles) (Pillow)
+│   ├── diagnostic_bundle.py        # Dossier de diagnostic .zip, anonymisation, rejeu sans PDF (pur)
+│   └── template_wizard_ui.py       # Assistant « Créer / Modifier un modèle » (Streamlit)
 ├── config/                         # Règles métier éditables (versionnées)
 │   ├── product_rules.json
 │   ├── product_type_mapping.json
@@ -71,9 +79,10 @@ shopify-invoice-converter/
   - Pas de barre latérale : bouton **Paramètres ⚙️** (en haut à droite) → onglets Général (debug, prix de secours, template), Diagnostic configuration (`config_health`), Base de donnée Sheet, Configuration application, bouton 🛠️ qui ouvre `config_dialog()`, aide courte.
   - `_init_store()` (`@st.cache_resource`) : lit les secrets, appelle `build_store`, retourne `(store, erreur)` ; en cas d'erreur l'app **bascule sur les JSON locaux** et affiche le message. Bloc « Base de configuration » dans la barre latérale (source active, lien, 🔄 Recharger).
   - Chargement de la config (`load_json` ×3 + `template_columns`) avec arrêt propre (`st.stop()`) si invalide.
-  - `_read_text` (mise en cache) et `_parse_document(bytes, choix)` : lecture du PDF puis **détection automatique du format** (`AUTO`) ou profil imposé.
-  - `render_convert()` : parcours guidé en 3 étapes (déposer → vérifier dans un tableau éditable → télécharger) avec indicateurs (lignes, produits, unités, valeur d'achat, alertes), aperçu limité aux colonnes utiles (`PREVIEW_COLUMNS`) et CSV daté.
-  - `render_reconcile()` : dépôt PO + BL (PDF ou CSV, colonnes SKU/quantité devinées), tableau de statuts par ligne, quantités à copier, détail des écarts. Chaque onglet est une fonction qui `return` en cas d'erreur, pour qu'une erreur d'un onglet ne bloque pas l'autre.
+  - `_analyze` (mise en cache par contenu) : lecture du PDF avec le modèle choisi (ou `AUTO`).
+  - `render_home(cards)` : page d'accueil, grille de `GRID_COLUMNS` (5) cartes `st.container(border=True)` = image homogène (`_logo_image`, mise en cache) + bouton ; 1ʳᵉ case « ➕ Créer un nouveau modèle » (en cours de refonte : message seulement), 2ᵉ « Détection automatique », puis un modèle par format de la config (`model_cards`).
+  - État : `st.session_state.model` (None = accueil) ; `render_model_header` (logo, nom, « ← Changer de modèle ») ; `render_model_check` affiche le résultat de `check_model` avec un bouton « Basculer » qui change `model` sans perdre le PDF déposé.
+  - `render_convert(choice)` : dépôt du PDF, contrôle, puis étapes « Vérifiez les lignes » et « Téléchargez le CSV » avec indicateurs (lignes, produits, unités, valeur d'achat, alertes), aperçu limité aux colonnes utiles (`PREVIEW_COLUMNS`) et CSV daté. En mode debug : `render_supplier_section` (bandeau seul) et panneau de debug. Bouton « ✏️ Modifier ce modèle avec cette facture » (`_edit_model`) ; `ss.model == WIZARD` affiche l'assistant (`render_wizard`) ; une facture passée par l'assistant est reprise par `ss.preloaded_pdf`.
 
 ### `converter/config.py` — Configuration (façade)
 - **Rôle** : point unique pour les constantes et l'accès à la config, quel que soit le backend.
@@ -106,11 +115,39 @@ shopify-invoice-converter/
 - **Contenu clé** : `Step` (statut `ok/warn/error/skip/info`, détail, piste, durée, trace) ; `run_diagnostics()` : étapes de type `chain` (ignorées après un échec) ou `config` (réseau et horloge, testés dès que Sheets est configuré) ; `inspect_secrets_files()` / `secrets_toml_problem()` (Streamlit lève **la même erreur** pour un `secrets.toml` absent ou invalide : on relit le TOML nous-mêmes pour donner ligne/colonne) ; `report_text()` (rapport partageable, secrets masqués). `diagnostics_ui.py` n'est que l'affichage (`@st.dialog`, onglets Diagnostic et Journal, téléchargements).
 
 ### `converter/models.py` — Modèle de données
-- **Rôle** : structure commune entre parseur, UI et rapprochement.
+- **Rôle** : structure commune entre parseur et UI.
 - **Contenu clé** :
   - `LineItem` (dataclass) : `sku`, `description`, `qty`, `unit_price_gross` (PU HT brut), `unit_price_net` (PU net après remise), `total`, `public_price` (TTC), `barcode` (texte), `warnings`.
   - `EDITOR_COLUMNS` : correspondance attribut → libellé de colonne affiché dans le tableau éditable.
   - `items_to_df` / `df_to_items` : aller-retour avec l'éditeur Streamlit (gestion des `NaN`, des vides et de la colonne « Alertes »).
+
+### `converter/template_builder.py` — Proposition automatique d'un modèle
+- **Rôle** : à partir d'une facture exemple, proposer le modèle (`table` + options) que l'assistant fera confirmer. 100 % déterministe.
+- **Principe « proposer puis mesurer »** : plusieurs candidats sont construits puis appliqués à la facture (`evaluate`, identique à
+  `analyze`) et mesurés (`Evaluation.score` : total imprimé retrouvé, unités annoncées, lignes sans alerte, Qté × PU = Total,
+  lignes lues) ; le meilleur gagne, à égalité le plus sûr. Candidats : (1) en-tête reconnu par ses libellés, complété des colonnes
+  de mots voisines (`extend_description` : « Produit + Couleur ») ; (2) même en-tête, chiffres réattribués par le calcul
+  (`best_triplet`, remise constante comprise : Carhartt) ; (3) en-têtes aux libellés inconnus classés par l'alignement des nombres
+  (`header_choices`) et champs déduits des valeurs (`infer_fields` : référence = un code unique par ligne, désignation = 1re colonne
+  de mots, quantité sans décimales…). Chaque candidat est aussi essayé avec les dispositions `LAYOUT_VARIANTS` (article sur plusieurs lignes `item_layout = stacked`, grille de tailles sans libellés `size_layout = grid`) ; une référence imprimée pour plusieurs coloris est recollée à la colonne voisine (`_sku_with_colour` : « STYLE NUMBER + CLR »). Options proposées seulement si elles améliorent la mesure : `page_break_labels` (« À reporter »),
+  `ignore_lines` (en-tête de lettre répété collé à une désignation, sans n° de page ni de facture) ; plus `total_label` et `reference`.
+- **Résultats sur les 7 vraies factures** : proposition identique au modèle enregistré 7/7 ; avec des libellés d'en-tête inconnus
+  (test `test_unknown_header_labels_are_deduced_from_values_or_blocked`), 5/7 identiques, Adidas et Vans ne lisent aucune ligne
+  et sont donc bloqués par les contrôles (jamais de modèle faux en silence).
+
+### `converter/template_wizard_ui.py` — Assistant « Créer / Modifier un modèle »
+- **Rôle** : 6 écrans en langage simple (facture exemple, fournisseur et n° de TVA — le nôtre n'est jamais proposé —, colonnes avec aperçu annoté et « L'en-tête n'est pas le bon ? », tailles, vérification, enregistrement). État dans `st.session_state['wiz']` ; calculs mis en cache (`_read`, `_propose`, `_evaluate`). Aucune règle : tout vient de template_builder, quality, identifiers, page_image, diagnostic_bundle. L'enregistrement (`upsert_template` + `save_json`) est désactivé tant qu'un contrôle ⛔ subsiste, y compris sur les factures supplémentaires (validation croisée, `template_builder.evaluate_pdf`). Un modèle de même nom n'est remplacé qu'après confirmation (logo conservé).
+
+### `converter/diagnostic_bundle.py` — Dossier de diagnostic
+- `build_bundle` : .zip avec rapport.txt, trace.json, modele_propose.json, mots.json, texte.txt, page_N.png et le PDF (seulement sur demande). `anonymize_pages` / `anonymize_text` : lettres brouillées de façon reproductible sauf en-têtes et références ; sans image ni PDF. `load_pages_fixture(mots.json)` rejoue la lecture sans le PDF : un dossier reçu devient un test de non-régression (tests/fixtures/).
+
+### `converter/table_parser.py` — Options facultatives d'un modèle
+- `ParseOptions` (construit par `ParseOptions.from_template(modèle)` dans `analysis.analyze`) : `size_layout`, `sku_prefix`,
+  `decimal`, `ignore_lines`, `page_break_labels`. Valeurs par défaut = lecture automatique **inchangée** : chaque branche ne
+  s'active que si l'option est renseignée. Le modèle accepte aussi `table.sku = "A + B"` (référence recollée par un tiret,
+  alerte si un morceau manque) et `table.barcode`. Un en-tête contenant des chiffres n'est accepté que si ces libellés sont
+  exactement ceux du modèle. Schéma, validation et conservation à l'enregistrement : `formats.template_options`,
+  `validate_options`, `keep_hidden_fields` ; Sheet : colonnes facultatives de `supplier_formats`.
 
 ### `converter/pdf_parser.py` — Extraction PDF ⚠️ *composant sensible*
 - **Rôle** : transformer un PDF texte en `list[LineItem]`.
@@ -140,9 +177,21 @@ shopify-invoice-converter/
   - `consolidate` : additionne les quantités des lignes identiques (même handle + SKU + options).
   - `build_dataframe` : 1ʳᵉ ligne d'un produit = infos complètes ; lignes suivantes = titre/vendor/type/tags vides, mais handle et options **répétés**. Valeurs fixes : `Inventory tracker=shopify`, `Continue selling when out of stock=DENY`, `Fulfillment service=manual`, `Status=Active`, `Published on online store=FALSE`.
 
-### `converter/reconciliation.py` — Rapprochement PO / BL
-- **Rôle** : comparer PO et BL de façon déterministe.
-- **Contenu clé** : `reconcile(po, bl)` → `ReconciliationResult` (`quantities` dans l'ordre du PO, `discrepancies`, `rows` = tableau détaillé avec statut par ligne, `ok`, `header`, `quantities_text()`). Détecte : absent du BL, absent du PO, doublons, écarts de quantité, SKU différent rapproché par code-barres. Une ligne sans correspondance vaut `None` (affichée `?`) : **jamais de quantité inventée**.
+### `converter/logos.py` — Cartes de l'accueil et logos
+- **Rôle** : savoir quels modèles afficher et avec quelle image, sans Streamlit (Pillow seulement).
+- **Contenu clé** : `model_cards(doc, profiles, templates)` (formats valides, ordre de la config) ; `resolve_logo(logo, name, directory)` (fichier déclaré, puis `slugify(name)` + extension standard, sinon `None`) ; `logo_thumbnail` (logo centré sans déformation sur un cadre fixe `THUMB_SIZE`, ou pastille `initials(name)` si absent ou illisible : jamais d'exception) ; `symbol_image` (cases ➕ et AUTO).
+
+### `converter/model_check.py` — Contrôle du modèle choisi
+- **Rôle** : vérifier, sur la même analyse (toutes les méthodes y sont déjà testées), que le PDF correspond au modèle imposé.
+- **Contenu clé** : `check_model(choice, templates, analysis)` → `ModelCheck(level, message, suggestion)`. n° de TVA (`match`) trouvé → succès ; absent → alerte, avec le fournisseur reconnu par sa TVA s'il y en a un ; modèle sans TVA → comparaison avec `analysis.best_candidate` (la lecture générique des tableaux n'est jamais proposée). Ne bloque jamais.
+
+### `converter/identifiers.py` — Identifiants du fournisseur
+- **Rôle** : trouver dans le texte d'une facture les identifiants proposables comme « texte qui reconnaît le fournisseur ».
+- **Contenu clé** : `find_identifiers(text, own)` (TVA compacte ou espacée validée par format pays et clé française — un IBAN n'est jamais pris ; SIREN/SIRET validés par Luhn ; TVA française reconstituée à partir du SIREN quand elle est coupée, ex. V7 ; domaines e-mail et web), `supplier_identifiers` (sans les nôtres, TVA d'abord), `is_own`. Nos identifiants : réglage `own_identifiers` de `product_rules.json` (onglet `settings` du Sheet), lu par `config.own_identifiers()`.
+
+### `converter/quality.py` — Contrôles avant enregistrement d'un modèle
+- **Rôle** : dire, chiffres à l'appui, si un modèle lit correctement sa facture exemple (✅ ok, ⚠️ avertissement, ⛔ bloquant).
+- **Contenu clé** : `printed_totals(text)` (totaux imprimés, HT/TTC/TVA, « 13 430,34 » ambigu proposé sous ses deux lectures), `best_total`, `fees(analysis)` (frais exclus du CSV mais comptés dans le total : lignes retirées `Candidate.fees` et lignes ignorées « Shipment » + montant), `quality_report(analysis, printed_total=, match=, name=, own=, templates=, replacing=)`. Seuils : total lignes + frais = total imprimé à max(0,05 € ; 0,1 %) près, unités = unités annoncées, ≥ 95 % de lignes sans alerte et Qté × PU Net = Total, aucune page du tableau ni ligne d'article oubliée, TVA présente, pas la nôtre ni celle d'un autre modèle.
 
 ### `converter/config_ui.py` — Édition de la configuration depuis l'UI
 - **Rôle** : consulter/ajouter/supprimer des éléments des JSON via `config_dialog()` (`@st.dialog`). Il passe par `load_json`/`save_json` : il fonctionne donc à l'identique avec JSON ou Google Sheets.
@@ -154,13 +203,13 @@ shopify-invoice-converter/
 | `product_rules.json` | `brands`, `colors`, `product_types` (`keywords`, `type_key`, `kind`, `label`), `sized_numeric_kinds` |
 | `product_type_mapping.json` | `type_key` → Product Type Shopify **exact** (vide = alerte) |
 | `collections.json` | `allowed` (liste blanche) et `by_type_key` (type → collection, ajoutée dans `Tags`) |
-| `supplier_formats.json` | `formats` : liste de `{name, columns, notes}` — `columns` = colonnes numériques de fin de ligne article, de gauche à droite (`qty`, `unit_price_gross`, `unit_price_net`, `total`, `public_price`) ; `qty` obligatoire, pas de doublon |
+| `supplier_formats.json` | `formats` : liste de `{name, columns, notes}` — `columns` = colonnes numériques de fin de ligne article, de gauche à droite (`qty`, `unit_price_gross`, `unit_price_net`, `total`, `public_price`) ; `qty` obligatoire, pas de doublon. Champ facultatif `logo` = fichier de `assets/logos/` (conservé par les éditeurs de Paramètres grâce à `formats.keep_logos`) |
 
 ### `data/product_template.csv`
 Référence de la **structure** Shopify (57 colonnes). Seul l'en-tête est utilisé par le code.
 
 ### `tests/test_pipeline.py`
-Couvre : masquage des secrets dans les logs, diagnostic (premier blocage, étapes ignorées, `secrets.toml` invalide ou mal nommé), traduction des erreurs Google, stockage Google Sheets (passerelle simulée : amorçage, aller-retour, cache, écritures minimales, édition directe, erreurs de colonnes, choix du backend), parsing (multi-lignes, Gencod, profil simple, détection automatique de profil), santé de la config, titres sans doublon de type, normalisation des tailles, génération CSV (regroupement, titres roues, type wallet), rapprochement OK/KO, validations de config, aller-retour `save_json`. Aucun test ne touche l'interface Streamlit ni de vrai PDF.
+Couvre : masquage des secrets dans les logs, diagnostic (premier blocage, étapes ignorées, `secrets.toml` invalide ou mal nommé), traduction des erreurs Google, stockage Google Sheets (passerelle simulée : amorçage, aller-retour, cache, écritures minimales, édition directe, erreurs de colonnes, choix du backend), parsing (multi-lignes, Gencod, profil simple, détection automatique de profil), santé de la config, titres sans doublon de type, normalisation des tailles, génération CSV (regroupement, titres roues, type wallet), validations de config, aller-retour `save_json`. Aucun test ne touche l'interface Streamlit ni de vrai PDF.
 
 ---
 
@@ -173,7 +222,7 @@ PDF ──extract_text──▶ texte ──parse_text──▶ LineItem[] ─�
    ──normalize_item (+ config JSON)──▶ Product[] ──build_dataframe (+ colonnes template)──▶ CSV
 ```
 
-Règles de dépendance : `app.py` importe tout ; `models` et `storage` sont des **feuilles** (n'importent aucun autre module du projet) ; `config` ne dépend que de `storage` ; `normalizer` dépend de `models` et `config` ; `shopify_builder` dépend de `normalizer` et `config` ; `reconciliation` et `pdf_parser` ne dépendent que de `models`.
+Règles de dépendance : `app.py` importe tout ; `models` et `storage` sont des **feuilles** (n'importent aucun autre module du projet) ; `config` ne dépend que de `storage` ; `normalizer` dépend de `models` et `config` ; `shopify_builder` dépend de `normalizer` et `config` ; `pdf_parser` ne dépend que de `models` ; `logos` est une feuille (Pillow) ; `model_check` ne dépend que d'`analysis`.
 
 ### Diagramme
 
@@ -186,7 +235,8 @@ graph TD
     PARS["converter/pdf_parser.py"]
     NORM["converter/normalizer.py"]
     BUILD["converter/shopify_builder.py"]
-    REC["converter/reconciliation.py"]
+    LOGO["converter/logos.py"]
+    CHK["converter/model_check.py"]
     STORE["converter/storage.py"]
     JSON[("config/*.json")]
     GS[("Google Sheet")]
@@ -204,7 +254,8 @@ graph TD
     APP --> PARS
     APP --> NORM
     APP --> BUILD
-    APP --> REC
+    APP --> LOGO
+    APP --> CHK
 
     CUI --> CFG
     PARS --> MOD
@@ -212,7 +263,6 @@ graph TD
     NORM --> CFG
     BUILD --> NORM
     BUILD --> CFG
-    REC --> MOD
 
     CFG --> STORE
     STORE -. lit / écrit .-> JSON
@@ -223,7 +273,8 @@ graph TD
     TESTS -.-> PARS
     TESTS -.-> NORM
     TESTS -.-> BUILD
-    TESTS -.-> REC
+    TESTS -.-> LOGO
+    TESTS -.-> CHK
     TESTS -.-> CUI
     TESTS -.-> CFG
     TESTS -.-> STORE
@@ -238,22 +289,17 @@ Un seul : **`app.py`**, lancé par `streamlit run app.py`. Streamlit **ré-exéc
 
 ### Scénario 1 — Conversion d'une facture
 1. `app.py` charge les 3 JSON et les colonnes du template (erreur → message + arrêt), puis affiche l'état de la config.
-2. L'utilisateur dépose le PDF ; le format est **détecté automatiquement** (ou choisi manuellement).
+2. L'utilisateur choisit le modèle du fournisseur sur l'accueil (ou la détection automatique), puis dépose le PDF ; `check_model` contrôle le choix (n° de TVA, autre fournisseur reconnu) sans bloquer.
 3. `_parse_document` → `extract_text` puis `detect_profile` / `parse_text` / `_parse_block` → `list[LineItem]` (ou `PdfExtractionError` affichée).
 4. L'utilisateur corrige les lignes dans le tableau (`st.data_editor`) ; `df_to_items` reconstruit les `LineItem`.
 5. Pour chaque ligne, `normalize_item` applique les règles (marque, type, options, titre, prix, poids, tags) → `Product` + alertes.
 6. `build_dataframe` consolide, groupe par handle, remplit les colonnes du template.
 7. Aperçu, alertes à vérifier, bouton de téléchargement du CSV.
 
-### Scénario 2 — Rapprochement PO / BL
-1. Dépôt du PO (PDF) et du BL (PDF ou CSV avec choix des colonnes).
-2. Les deux documents deviennent des `list[LineItem]` (même parseur, format détecté indépendamment pour chacun).
-3. `reconcile` produit le message d'en-tête, la liste d'écarts et les quantités dans l'ordre du PO.
-
-### Scénario 3 — Modifier la configuration
+### Scénario 2 — Modifier la configuration
 Bouton 🛠️ → `config_dialog()` → édition → validation (`validate_*`) → `save_json` → backend actif (JSON atomique, ou écriture des seuls onglets modifiés du Google Sheet) → `st.rerun()`. La config étant relue à chaque exécution (cache TTL 30 s côté Sheets, invalidé à chaque écriture), **le changement est immédiatement actif** pour l'utilisateur ; les collègues le voient sous ~30 s ou via 🔄 Recharger.
 
-### Scénario 4 — Modifier la configuration directement dans le Google Sheet
+### Scénario 3 — Modifier la configuration directement dans le Google Sheet
 Édition dans le tableur (ajout/suppression/modification de lignes) → l'app relit le Sheet à l'expiration du cache ou au clic sur 🔄 Recharger. Un onglet mal formé (colonne renommée) produit un message d'erreur précis, et la barre latérale signale les incohérences (`config_health` : `kind` invalide, `type_key` en double, mapping manquant).
 
 ---
@@ -281,7 +327,6 @@ Bouton 🛠️ → `config_dialog()` → édition → validation (`validate_*`) 
 | Regex de tailles/largeurs/roues | Faux positifs (un « M » ou un « 8 » dans une désignation) | Ajouter un test par cas réel rencontré avant de modifier la regex. |
 | `storage.py` | Deux représentations de la même config (JSON / onglets) à garder synchrones ; dernier enregistrement gagnant ; dépend d'un service externe | Toute évolution du schéma = `SHEET_SCHEMAS` + `sheets_to_doc` + `doc_to_sheets` + test d'aller-retour (`test_sheets_seed_and_roundtrip_equals_local`). |
 | `config_ui.py` | Couplage fort UI/fichiers JSON, nombreux onglets | Garder les `validate_*` purs ; une nouvelle zone de config = un nouvel onglet + une validation + un test. |
-| `reconciliation.reconcile` | Cas limites (doublons, SKU différent) | Tout nouveau cas doit produire un **écart explicite**, jamais un ajustement silencieux. |
 
 ### Procédure : ajouter ou modifier une fonctionnalité
 1. **Écrire le test d'abord** dans `tests/test_pipeline.py` (cas réel anonymisé de préférence).
@@ -292,7 +337,7 @@ Bouton 🛠️ → `config_dialog()` → édition → validation (`validate_*`) 
 5. **Mettre à jour la doc** (`README.md` / ce fichier) et committer.
 
 ### Exemples de recettes
-- **Nouveau fournisseur / format de facture** : Paramètres ⚙️ → Configuration application → *Modèles de facture* → ajouter une ligne (nom + colonnes numériques dans l'ordre de lecture) → il apparaît dans la liste « Format fournisseur » et dans la détection automatique, sans toucher au code, si les SKU respectent `AAA-BBB-1234`. Sinon, assouplir `SKU_RE` avec un test dédié.
+- **Nouveau fournisseur / format de facture** : Paramètres ⚙️ → Configuration application → *Modèles de facture* → ajouter une ligne (nom + colonnes numériques dans l'ordre de lecture) → il apparaît dans la grille de l'accueil (déposer son logo dans `assets/logos/<slug>.png`) et dans la détection automatique, sans toucher au code, si les SKU respectent `AAA-BBB-1234`. Sinon, assouplir `SKU_RE` avec un test dédié.
 - **Nouveau type de produit** : 🛠️ → *Types de produit* (mots-clés, `type_key`, `kind`, libellé) → compléter le *Mapping* → c'est tout. Un nouveau **`kind`** (comportement d'options inédit) exige en plus : l'ajouter à `config_ui.KINDS` et une branche dans `normalizer.normalize_item`.
 - **Nouvelle colonne Shopify à remplir** : ajouter la clé dans le dictionnaire `values` de `build_dataframe` (le nom doit être **exactement** celui du template, sinon elle est ignorée), et le champ correspondant dans `Product` si la valeur vient des règles.
 - **Changer une valeur fixe** (poids, tag, statut) : constante dans `config.py` (poids, tag) ou `build_dataframe` (statut, etc.).

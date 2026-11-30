@@ -21,7 +21,10 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Mapping, Optional, Protocol
 
-from .formats import columns_from_text, columns_to_text, table_from_text, table_to_text
+from .formats import (
+    LIST_OPTIONS, TEXT_OPTIONS, columns_from_text, columns_to_text, reference_to_text, table_from_text, table_to_text,
+    template_options,
+)
 from .sizes import DOC_SIZES
 
 log = logging.getLogger("converter.storage")
@@ -31,6 +34,10 @@ DOC_RULES = "product_rules.json"
 DOC_MAPPING = "product_type_mapping.json"
 DOC_COLLECTIONS = "collections.json"
 DOC_FORMATS = "supplier_formats.json"
+
+# Nos identifiants (Wall Street) : jamais proposés comme ceux d'un fournisseur. Valeur par défaut pour les
+# configurations créées avant ce réglage (ligne « own_identifiers » absente de l'onglet settings).
+DEFAULT_OWN_IDENTIFIERS = ["FR71419568217", "wallstreetskateshop.com"]
 
 # Onglet -> colonnes attendues (l'ordre dans le Sheet est libre, les noms comptent)
 SHEET_SCHEMAS: dict[str, list[str]] = {
@@ -49,7 +56,8 @@ SHEET_SCHEMAS: dict[str, list[str]] = {
 # Colonnes facultatives : lues si présentes (Sheets créés avant leur ajout), toujours écrites
 SHEET_OPTIONAL: dict[str, list[str]] = {
     "product_types": ["size_chart"],
-    "supplier_formats": ["match", "table", "size_system", "size_chart", "default_vendor", "default_type"],
+    "supplier_formats": ["match", "table", "size_system", "size_chart", "default_vendor", "default_type", "logo",
+                         *TEXT_OPTIONS, *LIST_OPTIONS, "reference"],  # options facultatives des modèles (formats.py)
 }
 DOC_SHEETS: dict[str, list[str]] = {
     DOC_RULES: ["brands", "colors", "product_types", "settings", "title_ignore"],
@@ -203,6 +211,7 @@ def sheets_to_doc(name: str, sheets: Mapping[str, Rows]) -> dict:
             "colors": [r["color"] for r in t("colors") if r["color"]],
             "product_types": types,
             "sized_numeric_kinds": _split(settings.get("sized_numeric_kinds", "apparel")),
+            "own_identifiers": _split(settings.get("own_identifiers", ", ".join(DEFAULT_OWN_IDENTIFIERS))),
             "title_ignore": [r["word"] for r in t("title_ignore") if r["word"]],
         }
     if name == DOC_MAPPING:
@@ -222,8 +231,11 @@ def sheets_to_doc(name: str, sheets: Mapping[str, Rows]) -> dict:
             if r["table"]:  # modèle par en-têtes
                 entry.update(table=table_from_text(r["table"]), match=r["match"])
                 entry.update({k: r[k] for k in ("size_system", "size_chart", "default_vendor", "default_type") if r[k]})
+                entry.update(template_options({k: r[k] for k in (*TEXT_OPTIONS, *LIST_OPTIONS, "reference")}))
             else:
                 entry["columns"] = columns_from_text(r["columns"])
+            if r["logo"]:  # fichier du logo dans assets/logos/ (facultatif)
+                entry["logo"] = r["logo"]
             entry["notes"] = r["notes"]
             formats.append(entry)
         return {"formats": formats}
@@ -251,7 +263,10 @@ def doc_to_sheets(name: str, data: Mapping) -> dict[str, Rows]:
                   r.get("size_chart", "")]
                  for r in data.get("product_types", [])],
             ),
-            "settings": sheet("settings", [["sized_numeric_kinds", ", ".join(data.get("sized_numeric_kinds", ["apparel"]))]]),
+            "settings": sheet("settings", [
+                ["sized_numeric_kinds", ", ".join(data.get("sized_numeric_kinds", ["apparel"]))],
+                ["own_identifiers", ", ".join(data.get("own_identifiers", DEFAULT_OWN_IDENTIFIERS))],
+            ]),
             "title_ignore": sheet("title_ignore", [[w] for w in data.get("title_ignore", [])]),
         }
     if name == DOC_MAPPING:
@@ -268,7 +283,9 @@ def doc_to_sheets(name: str, data: Mapping) -> dict[str, Rows]:
                 "supplier_formats",
                 [[f.get("name", ""), columns_to_text(f.get("columns", [])), f.get("notes", ""), f.get("match", ""),
                   table_to_text(f.get("table") or {}), f.get("size_system", ""), f.get("size_chart", ""),
-                  f.get("default_vendor", ""), f.get("default_type", "")]
+                  f.get("default_vendor", ""), f.get("default_type", ""), f.get("logo", ""),
+                  *(str(f.get(k) or "") for k in TEXT_OPTIONS), *(" ; ".join(f.get(k) or []) for k in LIST_OPTIONS),
+                  reference_to_text(f.get("reference") or {})]
                  for f in data.get("formats", [])],
             )
         }

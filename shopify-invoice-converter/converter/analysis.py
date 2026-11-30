@@ -17,7 +17,7 @@ from typing import Optional
 from .formats import FIELD_LABELS, TABLE_FIELDS, normalize_label, supplier_in_text
 from .models import LineItem
 from .pdf_parser import PdfExtractionError, extract_text, parse_text
-from .table_parser import Line, TableTrace, extract_pages, pages_text, parse_pages
+from .table_parser import Line, ParseOptions, TableTrace, extract_pages, pages_text, parse_pages
 
 AUTO = "🔍 Détection automatique"
 AUTO_TABLE = "📋 Tableau (en-têtes reconnus automatiquement)"
@@ -45,10 +45,16 @@ NON_PRODUCT_RE = re.compile(
 )
 
 
+def split_non_product_lines(items: list[LineItem]) -> tuple[list[LineItem], list[LineItem]]:
+    """(lignes produits, lignes de frais retirées) : les frais sont gardés à part pour le contrôle du total imprimé."""
+    kept = [i for i in items if not NON_PRODUCT_RE.match(i.description or "")]
+    return kept, [i for i in items if NON_PRODUCT_RE.match(i.description or "")]
+
+
 def drop_non_product_lines(items: list[LineItem]) -> tuple[list[LineItem], list[str]]:
     """(lignes sans les frais de port/livraison, descriptions retirées)."""
-    kept = [i for i in items if not NON_PRODUCT_RE.match(i.description or "")]
-    return kept, [i.description for i in items if NON_PRODUCT_RE.match(i.description or "")]
+    kept, fees = split_non_product_lines(items)
+    return kept, [i.description for i in fees]
 
 
 def declared_units(text: str) -> Optional[int]:
@@ -67,6 +73,7 @@ class Candidate:
     trace: Optional[TableTrace] = None
     columns: list[str] = field(default_factory=list)  # formats « fin de ligne »
     supplier_match: bool = False  # le texte `match` du modèle figure dans le PDF
+    fees: list[LineItem] = field(default_factory=list)  # lignes de frais retirées (port, livraison…), hors CSV
 
     @property
     def ok(self) -> int:
@@ -109,12 +116,23 @@ class Analysis:
         return declared_units(self.text)
 
     @property
+    def fees(self) -> list[LineItem]:
+        """Lignes de frais retirées de la lecture retenue (jamais dans le CSV ; comptées dans le contrôle du total)."""
+        return self.chosen.fees if self.chosen else []
+
+    @property
     def table_trace(self) -> Optional[TableTrace]:
         """Trace par colonnes la plus utile au debug : celle du format retenu, sinon la détection automatique."""
         if self.chosen and self.chosen.trace:
             return self.chosen.trace
         auto = next((c for c in self.candidates if c.method == METHOD_AUTO_TABLE), None)
         return auto.trace if auto else None
+
+
+def best_candidate(candidates: list[Candidate]) -> Optional[Candidate]:
+    """Lecture retenue par la détection automatique : meilleur score parmi celles qui ont trouvé des articles."""
+    pool = [c for c in candidates if c.items]
+    return max(pool, key=lambda c: c.score) if pool else None
 
 
 def analyze(
@@ -145,7 +163,7 @@ def analyze(
     norm_text = normalize_label(a.text)
     if a.pages:
         for name, tpl in templates.items():
-            items, trace = parse_pages(a.pages, tpl["table"])
+            items, trace = parse_pages(a.pages, tpl["table"], ParseOptions.from_template(tpl))
             match = bool(tpl.get("match")) and supplier_in_text(tpl["match"], a.text)
             a.candidates.append(Candidate(name, METHOD_TEMPLATE, items, trace, supplier_match=match))
         items, trace = parse_pages(a.pages)
@@ -155,16 +173,14 @@ def analyze(
 
     skipped: list[str] = []
     for c in a.candidates:
-        c.items, dropped = drop_non_product_lines(c.items)
-        skipped = skipped or dropped
+        c.items, c.fees = split_non_product_lines(c.items)
+        skipped = skipped or [i.description for i in c.fees]
     if skipped:
         a.notes.append(f"{len(skipped)} ligne(s) de frais ignorée(s) (pas des produits) : " + " ; ".join(skipped))
 
     if choice == AUTO:
-        pool = [c for c in a.candidates if c.items]
-        if pool:
-            a.chosen = max(pool, key=lambda c: c.score)
-        else:
+        a.chosen = best_candidate(a.candidates)
+        if a.chosen is None:
             a.error = (
                 "Aucun article détecté : ni tableau avec en-têtes (Référence, Quantité…) reconnu, ni référence de la "
                 "forme AAA-BBB-1234. Activez 🐞 Mode debug (Paramètres ⚙️ → Général) pour voir ce que contient le PDF et "

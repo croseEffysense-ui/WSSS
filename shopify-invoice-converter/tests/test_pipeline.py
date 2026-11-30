@@ -2,7 +2,6 @@ from converter.config import load_json, template_columns
 from converter.formats import profiles_from_doc
 from converter.normalizer import normalize_item, normalize_size
 from converter.pdf_parser import parse_text
-from converter.reconciliation import reconcile
 from converter.shopify_builder import build_dataframe
 
 RULES = load_json("product_rules.json")
@@ -63,16 +62,6 @@ def test_build_csv_grouping_and_rules():
     assert wheel["Option2 value"] == "56mm" and wheel["Title"].endswith("56MM - 99D")
     wallet = df[df["Vendor"] == "DGK"].iloc[1]
     assert wallet["Type"] == "Porte Feuille" and wallet["Option1 name"] == ""
-
-
-def test_reconcile_ok_and_ko():
-    po = parse_text("AB-CD-1 x 5 1\nAB-CD-2 y 3 1\n", PROFILES["Bon de commande (Qté, PU)"])
-    bl_ok = parse_text("AB-CD-2 y 3 1\nAB-CD-1 x 5 1\n", PROFILES["Bon de commande (Qté, PU)"])
-    r = reconcile(po, bl_ok)
-    assert r.ok and r.quantities == [5, 3]
-    bl_ko = parse_text("AB-CD-1 x 4 1\nAB-CD-9 z 1 1\n", PROFILES["Bon de commande (Qté, PU)"])
-    r = reconcile(po, bl_ko)
-    assert not r.ok and r.quantities == [4, None] and len(r.discrepancies) == 3
 
 
 def test_empty_text_tables_are_editable_and_blank_cells_ignored():
@@ -142,13 +131,6 @@ def test_config_health():
     issues = config_health(RULES, MAPPING, COLL)
     assert any("sans Type Shopify" in i for i in issues)
     assert config_health({"brands": ["A"], "product_types": []}, {}, {"allowed": ["X"]}) == []
-
-
-def test_reconcile_rows():
-    po = parse_text("AB-CD-1 x 5 1\nAB-CD-2 y 3 1\n", PROFILES["Bon de commande (Qté, PU)"])
-    bl = parse_text("AB-CD-1 x 4 1\nAB-CD-9 z 1 1\n", PROFILES["Bon de commande (Qté, PU)"])
-    statuses = [r["Statut"] for r in reconcile(po, bl).rows]
-    assert statuses == ["⚠️ Écart de quantité", "❌ Absent du BL", "➕ Absent du PO"]
 
 
 def test_title_has_no_duplicated_type_keyword():
