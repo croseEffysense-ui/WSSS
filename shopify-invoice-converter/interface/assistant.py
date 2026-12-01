@@ -251,7 +251,7 @@ def _step_supplier(w: dict, proposal: Proposal, a: Analysis, templates: dict) ->
     edit = w.get("edit", "")
     default_name = _supplier(edit, templates) if edit else proposal.supplier_name
     w["name"] = st.text_input("Nom du fournisseur", value=w.get("name", default_name), placeholder="ex. Adidas",
-                              help="Le nom affiché sur la carte de l'accueil.")
+                              help="Le nom affiché sur la carte de la grille des modèles.")
     own = own_identifiers()
     found = find_identifiers(a.text, own)
     vats = [i for i in found if i.kind not in (KIND_DOMAIN, KIND_SIREN) and not i.own]

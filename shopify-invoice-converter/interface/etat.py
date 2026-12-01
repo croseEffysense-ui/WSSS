@@ -10,6 +10,7 @@ from converter.sizes import DOC_SIZES
 
 from stockage.config import CONFIG_DIR, config_health, load_json
 from stockage.diagnostic import secrets_toml_problem
+from stockage.fiches_config import SCREEN_BRANDS, SCREEN_COLLECTIONS, SCREEN_FAMILIES, SCREEN_SIZES, SCREEN_WORDS
 from stockage.sources import LocalJsonStore, StorageError, build_store
 
 log = logging.getLogger("converter.app")
@@ -20,9 +21,19 @@ HOME, ANALYZE, SETTINGS = "accueil", "analyser", "parametres"
 PREFS = "preferences"
 # Sections de la page Paramètres Shopify (clé -> libellé du menu)
 S_DATA, S_CONVERT, S_HEALTH, S_SHEET, S_ADVANCED = "data", "convert", "health", "sheet", "advanced"
+# Écrans du catalogue, au premier niveau du menu (ex-sous-sections de « 🗂️ Données métier »)
+S_FAMILIES, S_BRANDS, S_COLL, S_SIZES, S_WORDS = "families", "brands", "collections", "sizes", "words"
+CATALOG_SCREENS = {
+    S_FAMILIES: SCREEN_FAMILIES,
+    S_BRANDS: SCREEN_BRANDS,
+    S_COLL: SCREEN_COLLECTIONS,
+    S_SIZES: SCREEN_SIZES,
+    S_WORDS: SCREEN_WORDS,
+}
 SETTINGS_SECTIONS = {
-    S_DATA: "🗂️ Données métier",
-    S_CONVERT: "💶 Réglages de conversion",
+    **CATALOG_SCREENS,
+    # S_DATA: "🗂️ Données métier",  # remplacée par les écrans du catalogue ; ancienne clé redirigée (catalog_section)
+    S_CONVERT: "💶 Prix et colonnes du CSV",
     S_HEALTH: "📋 Santé de la configuration",
     S_SHEET: "📚 Base de données Google Sheet",
     S_ADVANCED: "🛠️ Avancé",
@@ -46,8 +57,10 @@ def init_session() -> None:
         ss.setdefault(key, default)
     if ss.get("page") not in (HOME, ANALYZE, SETTINGS, PREFS):
         ss.page = HOME
+    if ss.get("settings_section") == S_DATA:  # « Données métier » d'une version précédente : son écran retenu
+        ss.settings_section = catalog_section(ss.get("business_section", ""))
     if ss.get("settings_section") not in SETTINGS_SECTIONS:
-        ss.settings_section = S_DATA
+        ss.settings_section = S_FAMILIES
     # Modèle choisi et facture déjà déposée dans l'assistant, reprise par l'écran d'analyse
     # (« Utiliser ce modèle maintenant avec cette facture »)
     ss.setdefault("model", None)
@@ -60,15 +73,20 @@ def go(page: str) -> None:
     ss.page = page
 
 
+def catalog_section(screen: str) -> str:
+    """Clé de section d'un écran du catalogue d'après son libellé (« 👕 Familles de produits ») ; Familles sinon."""
+    return next((k for k, s in CATALOG_SCREENS.items() if s == screen), S_FAMILIES)
+
+
 def open_section(section: str, business: str = "") -> None:
     """Ouvre une section de la page Paramètres Shopify (depuis l'accueil ou un lien interne).
 
-    `business` : sous-section de Données métier à afficher (ex. « 👕 Familles de produits »).
+    `business` : libellé d'un écran du catalogue (ex. « 👕 Familles de produits »), forme des anciens appels
+    open_section(S_DATA, écran) ; S_DATA seul ouvre Familles.
     """
+    if section == S_DATA or business:
+        section = catalog_section(business)
     ss.page, ss.settings_section, ss.w_section = SETTINGS, section, section
-    if business:
-        ss.business_section = business
-        ss.pop("w_business_section", None)  # le sélecteur reprend business_section
 
 
 # ----------------------------- Connexion à la configuration -----------------------------

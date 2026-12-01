@@ -29,7 +29,7 @@ from stockage.tables_config import (
     FORMAT_COLUMNS, clean_list, sort_section, text_df, validate_formats, validate_size_charts, validate_templates,
 )
 
-from .etat import health_points, ss
+from .etat import CATALOG_SCREENS, catalog_section, ss
 from .theme import mark_columns
 
 
@@ -92,9 +92,8 @@ def _save_changed(docs: list[tuple[str, dict, dict]]) -> bool:
 
 
 def _goto(section: str) -> None:
-    """Callback : ouvre une autre sous-section de Données métier (le sélecteur reprend `business_section`)."""
-    st.session_state["business_section"] = section
-    st.session_state.pop("w_business_section", None)
+    """Callback : ouvre un autre écran du catalogue (menu de gauche) ; render_business_config relance la page."""
+    st.session_state["settings_section"] = st.session_state["w_section"] = catalog_section(section)
 
 
 def _txt(value) -> str:
@@ -217,8 +216,7 @@ def _families_tab() -> None:
         "ℹ️ Les familles sont testées **de haut en bas** : si une désignation contient les mots de deux familles, "
         "la plus haute l'emporte (ex. « Hood Tee » : placez Hoodie au-dessus de T-Shirt). ⬆️⬇️ enregistrent aussitôt."
     )
-    with st.expander("🔎 Essayer une désignation"):
-        _try_box("fam_try_all", rules, mapping, coll, "Montre ce que l'application ferait de cette désignation avec les réglages enregistrés.")
+    # « 🔎 Essayer une désignation » : en haut de chaque écran du catalogue (render_business_config)
 
 
 def _family_form(family: Family, families: list[Family], allowed: list[str], charts: list[str], formats: dict,
@@ -502,8 +500,8 @@ def _templates_editor(doc: dict) -> None:
     st.markdown("**Modèles par en-têtes de colonnes** (recommandé : fonctionne quel que soit le nombre de colonnes)")
     st.caption(
         "Pour chaque information, recopiez l'en-tête de la colonne tel qu'il est écrit sur la facture "
-        "(ex. Qté → « Quantité Totale », PU Net → « Prix Net »). Le plus simple : déposez une facture puis "
-        "utilisez « ➕ Créer un modèle fournisseur » affiché sous le PDF en 🐞 mode debug. **Identifiant** = texte présent sur les factures "
+        "(ex. Qté → « Quantité Totale », PU Net → « Prix Net »). Le plus simple : la carte « ➕ Créer un nouveau "
+        "modèle » de la grille des modèles (assistant pas à pas). **Identifiant** = texte présent sur les factures "
         "de ce fournisseur (nom, n° de TVA) pour que la détection automatique le choisisse. **Tailles** = système "
         "des tailles de ses factures (vide = déjà FR/EU) ; **Tableau tailles** = correspondances à utiliser quand la "
         "famille de produits n'est pas reconnue (ex. fournisseur de chaussures)."
@@ -578,7 +576,7 @@ def _formats_tab() -> None:
     st.caption(
         "**Colonne 1 → 5** = colonnes numériques à la fin d'une ligne article, "
         "**de gauche à droite** comme sur la facture (laissez vide les cases inutilisées). "
-        "Le format est ensuite proposé sur la page d'accueil (une carte par format)."
+        "Le format est ensuite proposé dans la grille des modèles (une carte par format)."
     )
     rows = []
     for f in (f for f in doc.get("formats", []) if not _is_template(f)):
@@ -639,48 +637,30 @@ manquant au bon endroit. Les alertes ⚠️ de l'étape 2 et la section 📋 San
 """
 
 
-# Sous-sections de « Données métier » (une seule affichée à la fois)
+# Écrans du catalogue (ex-sous-sections de « Données métier »), un par entrée du menu de gauche
 BUSINESS_SECTIONS = [SCREEN_FAMILIES, SCREEN_BRANDS, SCREEN_COLLECTIONS, SCREEN_SIZES, SCREEN_WORDS]
-(S_FAMILIES, S_BRANDS, S_COLL, S_SIZES, S_WORDS) = BUSINESS_SECTIONS
-
-
-def _keep_business_section() -> None:
-    """Retient la sous-section choisie : elle survit au passage par une autre page."""
-    st.session_state["business_section"] = st.session_state["w_business_section"]
+SCREEN_RENDERERS = {SCREEN_FAMILIES: _families_tab, SCREEN_BRANDS: _brands_tab, SCREEN_COLLECTIONS: _collections_tab,
+                    SCREEN_SIZES: _sizes_tab, SCREEN_WORDS: _words_tab}
 
 
 def _badge(section: str, health: list[str]) -> str:
-    """Libellé de la sous-section + nombre de points de santé qui la concernent."""
+    """Libellé de l'écran + nombre de points de santé qui le concernent (menu de Paramètres Shopify)."""
     n = sum(1 for h in health if h.startswith(section))
     return f"{section} ({n})" if n else section
 
 
 @st.fragment  # les éditeurs se rechargent seuls (st.rerun(scope="fragment")), comme dans l'ancienne fenêtre
-def render_business_config() -> None:
-    """Consultation/édition de la config métier (Paramètres Shopify → Données métier), un écran à la fois."""
-    if ss.get("business_section") not in BUSINESS_SECTIONS:  # sous-section d'une ancienne version de l'application
-        ss["business_section"] = S_FAMILIES
-    if ss.get("w_business_section") not in BUSINESS_SECTIONS:
-        ss.pop("w_business_section", None)
-    health, _ = health_points()
+def render_business_config(section: str) -> None:
+    """Consultation/édition d'un écran du catalogue (Paramètres Shopify, menu de gauche) : aide, essai, éditeur."""
+    if CATALOG_SCREENS.get(ss.get("settings_section")) != section:  # « Gérer la liste » (_goto) : autre écran du menu
+        st.rerun()  # page entière : le menu de gauche suit
     with st.expander("❓ Comment l'application lit une désignation"):
         st.markdown(HELP_MD)
-    # `default` : la sous-section retenue, reprise quand le widget a été oublié après un changement de page
-    section = st.segmented_control(
-        "Sous-section", BUSINESS_SECTIONS, default=ss["business_section"], format_func=lambda s: _badge(s, health),
-        key="w_business_section", required=True, label_visibility="collapsed", on_change=_keep_business_section,
-    )
+    with st.expander("🔎 Essayer une désignation"):
+        _try_box("try_all", load_json(DOC_RULES), load_json(DOC_MAPPING), load_json(DOC_COLLECTIONS),
+                 "Montre ce que l'application ferait de cette désignation avec les réglages enregistrés.")
     st.divider()
-    if section == S_FAMILIES:
-        _families_tab()
-    if section == S_BRANDS:
-        _brands_tab()
-    if section == S_COLL:
-        _collections_tab()
-    if section == S_SIZES:
-        _sizes_tab()
-    if section == S_WORDS:
-        _words_tab()
+    SCREEN_RENDERERS[section]()
     store = get_store()
     if store.url:
         st.info(

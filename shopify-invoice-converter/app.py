@@ -20,7 +20,7 @@ from stockage.journal import setup_logging
 from interface.accueil import back_home, render_home, render_landing, render_suppliers, use_model
 from interface.assistant import render_wizard
 from interface.bandeau import render_breadcrumb, render_header, render_prefs_button
-from interface.etat import HOME, PREFS, S_DATA, SETTINGS, SUPPLIERS, WIZARD, AppData, init_session, init_store, open_section, ss
+from interface.etat import HOME, PREFS, S_FAMILIES, SETTINGS, SUPPLIERS, WIZARD, AppData, init_session, init_store, open_section, ss
 from interface.page_analyse import render_convert, render_model_header
 from interface.page_parametres import render_settings
 from interface.page_preferences import render_preferences
@@ -65,7 +65,7 @@ except (OSError, ValueError) as exc:  # inclut FileNotFoundError et StorageError
     log.error("Chargement de la configuration impossible : %s", exc, exc_info=True)
     config_error = str(exc)
     st.error(f"Configuration invalide : {exc}. Corrigez-la dans la page Paramètres Shopify.")
-    st.button("⚙️ Corriger dans Paramètres Shopify", type="primary", on_click=open_section, args=(S_DATA,),
+    st.button("⚙️ Corriger dans Paramètres Shopify", type="primary", on_click=open_section, args=(S_FAMILIES,),
               key="fix-config")
 if store_error:
     st.error("Google Sheets indisponible : mode fichiers locaux. Détail dans Paramètres Shopify → Base de données Google Sheet.")

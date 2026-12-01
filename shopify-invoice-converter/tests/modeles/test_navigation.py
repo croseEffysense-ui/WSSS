@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from interface.etat import ANALYZE, HOME, SETTINGS, SUPPLIERS
+from interface.etat import ANALYZE, CATALOG_SCREENS, HOME, SETTINGS, SUPPLIERS
 
 APP = str(Path(__file__).resolve().parents[2] / "app.py")
 
@@ -61,23 +61,50 @@ def test_suppliers_view_kept_when_going_through_home(app):
 
 
 # ----------------------------- Données métier -----------------------------
-@pytest.mark.parametrize("section", ["👕 Familles de produits", "🏷️ Marques", "🛍️ Collections Shopify",
-                                     "📏 Tableaux de tailles", "✂️ Mots du titre", "0 · Modèles de facture"])
-def test_business_screens_render(app, section):
-    """Chaque écran de Données métier s'affiche ; une sous-section d'une ancienne version retombe sur Familles."""
+@pytest.mark.parametrize("section, screen", [(k, s) for k, s in CATALOG_SCREENS.items()])
+def test_catalog_screens_render(app, section, screen):
+    """Chaque écran du catalogue s'affiche depuis le menu de gauche, avec l'aide et l'essai d'une désignation."""
     at = AppTest.from_file(APP, default_timeout=60)
-    at.session_state["page"], at.session_state["settings_section"], at.session_state["business_section"] = SETTINGS, "data", section
+    at.session_state["page"], at.session_state["settings_section"] = SETTINGS, section
     at.run()
     assert not at.exception
+    assert at.session_state["w_section"] == section
+    assert any(s.value == screen for s in at.subheader)
+    assert any(e.label == "🔎 Essayer une désignation" for e in at.expander)
     assert not any(b.key == "save_templates" for b in at.button)  # modèles de facture : seulement dans « Gérer les fournisseurs »
-    if section.startswith("0 ·"):
-        assert at.session_state["business_section"] == "👕 Familles de produits"
+    assert _trail(at) == f"🏠 Accueil › ⚙️ Paramètres Shopify › **{screen}**"
+
+
+@pytest.mark.parametrize("business, expected", [
+    ("🏷️ Marques", "brands"), ("📏 Tableaux de tailles", "sizes"), ("0 · Modèles de facture", "families"), (None, "families"),
+])
+def test_old_business_section_redirected(app, business, expected):
+    """Session d'une version précédente (« Données métier » + sous-section) : l'écran retenu, sinon Familles."""
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["page"], at.session_state["settings_section"] = SETTINGS, "data"
+    at.session_state["w_section"] = "data"  # ancien widget du menu
+    if business:
+        at.session_state["business_section"] = business
+    at.run()
+    assert not at.exception
+    assert at.session_state["settings_section"] == expected
+
+
+def test_manage_collections_link_opens_collections_screen(app):
+    """« 🛍️ Gérer la liste » (fiche d'une famille) : ouvre l'écran Collections et le menu de gauche suit."""
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["page"], at.session_state["settings_section"] = SETTINGS, "families"
+    at.run()
+    _button(at, "fam_edit_wheels").click().run()
+    next(b for b in at.button if b.key.startswith("fam_wheels") and b.key.endswith("goto_coll")).click().run()
+    assert not at.exception
+    assert at.session_state["settings_section"] == at.session_state["w_section"] == "collections"
+    assert any(s.value == "🛍️ Collections Shopify" for s in at.subheader)
 
 
 def test_family_form_opens_with_problems_shown(app):
     at = AppTest.from_file(APP, default_timeout=60)
-    at.session_state["page"], at.session_state["settings_section"] = SETTINGS, "data"
-    at.session_state["business_section"] = "👕 Familles de produits"
+    at.session_state["page"], at.session_state["settings_section"] = SETTINGS, "families"
     at.run()
     _button(at, "fam_edit_wheels").click().run()
     assert not at.exception

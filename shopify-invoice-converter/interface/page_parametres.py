@@ -8,10 +8,10 @@ import streamlit as st
 
 from stockage.config import get_store, template_columns
 
-from .editeur_config import BUSINESS_SECTIONS, render_business_config, render_raw_json
+from .editeur_config import BUSINESS_SECTIONS, _badge, render_business_config, render_raw_json
 from .etat import (
-    ANALYZE, S_CONVERT, S_DATA, S_HEALTH, S_SHEET, SETTINGS_SECTIONS, SUPPLIERS, health_points, init_store, log,
-    open_section, read_secrets, ss,
+    ANALYZE, CATALOG_SCREENS, S_CONVERT, S_HEALTH, S_SHEET, SETTINGS_SECTIONS, SUPPLIERS, catalog_section,
+    health_points, init_store, log, open_section, read_secrets, ss,
 )
 from .onglets_diagnostic import render_diagnostics
 
@@ -27,12 +27,16 @@ def _advanced_settings() -> None:
         key="w_debug",
         help="Affiche sous le PDF déposé tout ce que l'application en extrait (texte, colonnes, lignes, méthodes testées).",
     )
+    st.caption("Pour cette session seulement : désactivé à nouveau au rechargement de la page.")
     st.divider()
     st.markdown("**🧾 JSON brut de la configuration**")
     render_raw_json()
 
 
 def _conversion_settings() -> None:
+    # Clés opt_* : gardées en session, ni enregistrées dans la config ni partagées avec l'équipe
+    st.info("Réglages valables pour cette session seulement : ils reviennent aux valeurs par défaut au rechargement "
+            "de la page et ne changent rien pour les autres postes.")
     st.markdown("**💶 Prix de vente de secours**")
     ss.opt_fallback_price = st.toggle(
         "Calculer un prix quand le prix public TTC est absent de la facture",
@@ -49,7 +53,7 @@ def _conversion_settings() -> None:
         "Taux de TVA (%)", 0.0, 30.0, float(ss.opt_tva), 0.5, key="w_tva", disabled=not ss.opt_fallback_price,
     )
     st.divider()
-    st.markdown("**🧩 Template Shopify (avancé)**")
+    st.markdown("**🧩 Template Shopify**")
     st.caption("Fichier CSV dont les colonnes (et leur ordre) définissent le CSV généré. Par défaut : le template du dépôt.")
     upload = st.file_uploader("Remplacer le template", type=["csv"], key="w_template")
     if upload is not None:
@@ -93,7 +97,7 @@ def _storage_settings(store_error: Optional[str]) -> None:
 def _health_settings() -> None:
     st.caption(
         "Points de la configuration métier à compléter ou à corriger (familles de produits, marques, collections, "
-        "tableaux de tailles, modèles de facture). « Corriger » ouvre le bon écran de « 🗂️ Données métier » : "
+        "tableaux de tailles, modèles de facture). « Corriger » ouvre le bon écran du menu : "
         "ce diagnostic se met à jour à chaque enregistrement."
     )
     health, error = health_points()
@@ -109,7 +113,8 @@ def _health_settings() -> None:
         c_text, c_fix = st.columns([5, 1], vertical_alignment="center")
         c_text.markdown(f"- {h}")
         if screen:
-            c_fix.button("Corriger", key=f"health-fix-{n}", on_click=open_section, args=(S_DATA, screen), width="stretch")
+            c_fix.button("Corriger", key=f"health-fix-{n}", on_click=open_section, args=(catalog_section(screen),),
+                         width="stretch")
         elif "format" in h.lower() or "modèle" in h.lower():
             c_fix.button("Corriger", key=f"health-fix-{n}", on_click=_open_suppliers, width="stretch",
                          help="🗂️ Gérer les fournisseurs")
@@ -126,16 +131,23 @@ def render_settings(store_error: Optional[str]) -> None:
     count = " ⚠️" if error else (f" ({len(health)})" if health else "")
     if ss.get("w_section") not in SETTINGS_SECTIONS:  # widget oublié après un changement de page
         ss.w_section = ss.settings_section
+
+    def label(s: str) -> str:
+        """Libellé du menu : nombre de points de santé sur Santé et sur chaque écran du catalogue."""
+        if s in CATALOG_SCREENS:
+            return _badge(SETTINGS_SECTIONS[s], health)
+        return SETTINGS_SECTIONS[s] + (count if s == S_HEALTH else "")
+
     c_menu, c_body = st.columns([1, 4], gap="large")
     with c_menu, st.container(border=True, key="settings-menu"):  # clé : menu stylé par interface/theme.py
         st.radio(
             "Section", list(SETTINGS_SECTIONS), key="w_section", on_change=_keep_section, label_visibility="collapsed",
-            format_func=lambda s: SETTINGS_SECTIONS[s] + (count if s == S_HEALTH else ""),
+            format_func=label,
         )
     with c_body:
         st.subheader(SETTINGS_SECTIONS[ss.settings_section])
-        if ss.settings_section == S_DATA:
-            render_business_config()
+        if ss.settings_section in CATALOG_SCREENS:
+            render_business_config(CATALOG_SCREENS[ss.settings_section])
         elif ss.settings_section == S_CONVERT:
             _conversion_settings()
         elif ss.settings_section == S_HEALTH:

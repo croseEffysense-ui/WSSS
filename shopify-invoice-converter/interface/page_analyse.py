@@ -54,7 +54,7 @@ def _size_settings(data: AppData, chosen, key: str) -> tuple[str, str]:
         [SIZES_FROM_FORMAT, SIZES_FR, *SIZE_SYSTEMS],
         key=f"sizes-{key}",
         help="Tailles US/UK converties en tailles françaises avec le tableau associé à la famille de produits "
-        "(Paramètres Shopify → Données métier → 📏 Tableaux de tailles). Une taille écrite « US 9 » est toujours convertie ; S, M, L… jamais.",
+        "(Paramètres Shopify → 📏 Tableaux de tailles). Une taille écrite « US 9 » est toujours convertie ; S, M, L… jamais.",
     )
     system = {SIZES_FROM_FORMAT: template.get("size_system", ""), SIZES_FR: ""}.get(choice, choice)
     options = [NO_CHART, *data.size_chart_names]
@@ -170,7 +170,7 @@ def _render_type_breakdown(rows: list[TypeCount], units: int) -> None:
     if rows[0].unknown:
         st.caption(
             f"{rows[0].icon} {rows[0].refs} référence(s) sans famille : ajoutez un mot de leur désignation à la bonne "
-            "famille dans Paramètres Shopify → Données métier → « 👕 Familles de produits »."
+            "famille dans Paramètres Shopify → « 👕 Familles de produits »."
         )
     if len(rows) >= TYPE_CHART_MIN:
         with st.expander("📊 Graphique de la répartition"):
@@ -352,7 +352,7 @@ def render_convert(choice: str, data: AppData) -> None:
     if untyped:
         st.warning(
             f"**{len(untyped)} produit(s) sans Type Shopify** : choisissez un Type dans le tableau ci-dessus, complétez la "
-            "fiche de leur famille (Paramètres Shopify → Données métier → « 👕 Familles de produits »), "
+            "fiche de leur famille (Paramètres Shopify → « 👕 Familles de produits »), "
             "ou confirmez pour télécharger quand même."
         )
         with st.expander("Voir les produits sans Type"):
