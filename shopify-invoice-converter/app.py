@@ -20,7 +20,9 @@ from stockage.journal import setup_logging
 from interface.accueil import back_home, render_home, render_landing, render_suppliers, use_model
 from interface.assistant import render_wizard
 from interface.bandeau import render_breadcrumb, render_header, render_prefs_button
-from interface.etat import HOME, PREFS, S_FAMILIES, SETTINGS, SUPPLIERS, WIZARD, AppData, init_session, init_store, open_section, ss
+from interface.etat import (
+    HOME, PREFS, S_FAMILIES, S_SHEET, SETTINGS, SUPPLIERS_PAGE, WIZARD, AppData, init_session, init_store, open_section, ss,
+)
 from interface.page_analyse import render_convert, render_model_header
 from interface.page_parametres import render_settings
 from interface.page_preferences import render_preferences
@@ -42,13 +44,17 @@ render_header()
 render_breadcrumb()
 
 # Préférences : indépendantes de la configuration
+# Préférences (et « Système et dépannage ») : indépendantes de la configuration, le diagnostic y reste accessible
 if ss.page == PREFS:
-    render_preferences()
+    render_preferences(store_error)
     st.stop()
 
-# Avant le chargement de la config : Paramètres Shopify reste accessible même si la config est invalide.
+# Avant le chargement de la config : Catalogue produits et Fournisseurs restent accessibles si la config est invalide.
 if ss.page == SETTINGS:
-    render_settings(store_error)
+    render_settings()
+    st.stop()
+if ss.page == SUPPLIERS_PAGE:
+    render_suppliers()
     st.stop()
 
 data = AppData()
@@ -64,11 +70,14 @@ try:
 except (OSError, ValueError) as exc:  # inclut FileNotFoundError et StorageError
     log.error("Chargement de la configuration impossible : %s", exc, exc_info=True)
     config_error = str(exc)
-    st.error(f"Configuration invalide : {exc}. Corrigez-la dans la page Paramètres Shopify.")
-    st.button("⚙️ Corriger dans Paramètres Shopify", type="primary", on_click=open_section, args=(S_FAMILIES,),
+    st.error(f"Configuration invalide : {exc}. Corrigez-la dans le Catalogue produits (détail : Préférences → Santé).")
+    st.button("🏷️ Corriger dans le Catalogue produits", type="primary", on_click=open_section, args=(S_FAMILIES,),
               key="fix-config")
 if store_error:
-    st.error("Google Sheets indisponible : mode fichiers locaux. Détail dans Paramètres Shopify → Base de données Google Sheet.")
+    c_err, c_diag = st.columns([4, 1], vertical_alignment="center")
+    c_err.error("Google Sheets indisponible : mode fichiers locaux.")
+    c_diag.button("📚 Voir le diagnostic", width="stretch", on_click=open_section, args=(S_SHEET,), key="sheet-diag",
+                  help="Préférences → Système et dépannage → Base de données Google Sheet")
 if ss.page == HOME:
     render_landing()
     st.stop()
@@ -85,13 +94,11 @@ except (OSError, ValueError) as exc:  # template personnalisé illisible : on re
 
 # ----------------------------- Mise en page -----------------------------
 model_cards_list = model_cards(data.formats_doc, data.profiles, data.templates)
-if ss.model not in (None, AUTO, WIZARD, SUPPLIERS) and ss.model not in {c.name for c in model_cards_list}:
+if ss.model not in (None, AUTO, WIZARD) and ss.model not in {c.name for c in model_cards_list}:
     st.info(f"Le modèle « {ss.model} » n'existe plus dans la configuration : choisissez-en un autre.")
     ss.model = None
 if ss.model is None:
     render_home(model_cards_list, data.templates)
-elif ss.model == SUPPLIERS:
-    render_suppliers()
 elif ss.model == WIZARD:
     render_wizard(on_exit=back_home, on_use=partial(use_model, data.templates))
 else:

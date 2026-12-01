@@ -68,13 +68,15 @@ shopify-invoice-converter/
 ├── interface/                      # PAGES STREAMLIT
 │   ├── etat.py                     # Navigation, réglages de session, connexion à la config, données chargées (AppData)
 │   ├── bandeau.py                  # Bandeau (logo, planche animée) et fil d'Ariane
-│   ├── accueil.py                  # Accueil (2 entrées) et grille des modèles fournisseurs
+│   ├── accueil.py                  # Accueil (3 entrées), grille des modèles fournisseurs, page Fournisseurs
 │   ├── page_analyse.py             # Écran d'analyse : versions, contrôle du modèle, étapes 2 et 3, CSV
-│   ├── page_parametres.py          # Page Paramètres Shopify (5 sections)
-│   ├── editeur_config.py           # Section Données métier (5 écrans) et modèles de facture (Gérer les fournisseurs)
+│   ├── page_parametres.py          # Page Catalogue produits (5 écrans + prix et colonnes du CSV)
+│   ├── page_preferences.py         # Préférences (thème, records) et menu « Système et dépannage »
+│   ├── page_systeme.py             # Système et dépannage : santé, Google Sheet, outils avancés
+│   ├── editeur_config.py           # Écrans du catalogue et modèles de facture (page Fournisseurs)
 │   ├── assistant.py                # Assistant « Créer / Modifier un modèle » (6 écrans)
 │   ├── debug.py                    # Mode debug : ce que l'application lit dans le PDF
-│   └── onglets_diagnostic.py       # Diagnostic et journal (section Base de données Google Sheet)
+│   └── onglets_diagnostic.py       # Diagnostic et journal (Système → Base de données Google Sheet)
 ├── config/                         # Règles métier (JSON, aussi graine de départ du Google Sheet)
 ├── assets/logos/, assets/brand/    # Logos des fournisseurs, logo du shop (bandeau)
 ├── data/product_template.csv       # Template Shopify (57 colonnes ; seul l'en-tête est utilisé)
@@ -125,7 +127,7 @@ shopify-invoice-converter/
 
 **`tables_config.py`** — Fonctions pures des tableaux éditables : `validate_size_charts`, `validate_formats`, `validate_templates`, `clean_list`, `text_df`, `sort_section` (« Trier A → Z » ; jamais les familles, dont l'ordre décide de la détection).
 
-**`fiches_config.py`** — Fonctions pures des écrans de Données métier, sans changer le format de stockage : `families_from_docs` / `docs_from_families` (une fiche par famille = règle de `product_types` + Type Shopify + collections du type), `brands_from_docs` / `docs_from_brands` (marque + `by_brand`), `apply_collection_list` (renommage et suppression propagés), `new_type_key` (code généré depuis le nom, jamais modifié ensuite), `move_family`, `family_problems` / `keyword_conflicts` / `brand_problems` (contrôles), `chart_usage` / `rename_chart`, `collection_usage`, `try_designation` (essai avec `normalize_item`), `KIND_CHOICES` (variantes en langage courant), noms des écrans (`SCREEN_*`, repris par `config_health`). Ce qui n'est pas modifié est rendu tel quel (ordre, valeur texte ou liste, réglages orphelins) : testé par aller-retour (`tests/configuration/test_fiches.py`).
+**`fiches_config.py`** — Fonctions pures des écrans du Catalogue produits, sans changer le format de stockage : `families_from_docs` / `docs_from_families` (une fiche par famille = règle de `product_types` + Type Shopify + collections du type), `brands_from_docs` / `docs_from_brands` (marque + `by_brand`), `apply_collection_list` (renommage et suppression propagés), `new_type_key` (code généré depuis le nom, jamais modifié ensuite), `move_family`, `family_problems` / `keyword_conflicts` / `brand_problems` (contrôles), `chart_usage` / `rename_chart`, `collection_usage`, `try_designation` (essai avec `normalize_item`), `KIND_CHOICES` (variantes en langage courant), noms des écrans (`SCREEN_*`, repris par `config_health`). Ce qui n'est pas modifié est rendu tel quel (ordre, valeur texte ou liste, réglages orphelins) : testé par aller-retour (`tests/configuration/test_fiches.py`).
 
 **`journal.py`** — `redact()` (clés PEM, `private_key`, jetons, JWT, Authorization), `RingBufferHandler` (2000 dernières lignes, lues par l'interface), `setup_logging()` **idempotent** (console, `logs/converter.log` rotatif, tampon) branché sur les loggers `converter.*`, `urllib3.connectionpool`, `google.auth`, `gspread`. Niveau console : `LOG_LEVEL`.
 
@@ -133,14 +135,15 @@ shopify-invoice-converter/
 
 ### Interface (`interface/`)
 
-Navigation par `st.session_state` (pas de multipage) : `ss.page` = accueil, analyser (`ss.model` : `None` = grille, `WIZARD` = assistant, `SUPPLIERS` = gestion des fournisseurs, sinon le fournisseur) ou paramètres (`ss.settings_section`). Les réglages vivent dans des clés `opt_*` pour survivre au changement de page ; la facture déposée est gardée dans `ss.preloaded_pdf` (`WizardPdf`).
+Navigation par `st.session_state` (pas de multipage) : `ss.page` = accueil, analyser (`ss.model` : `None` = grille, `WIZARD` = assistant, sinon le fournisseur), fournisseurs, paramètres = Catalogue produits (`ss.settings_section`) ou préférences (`ss.prefs_section` : mes préférences ou une section de Système et dépannage). Une session d'une version précédente (`settings_section` = `data`, `health`, `sheet`, `advanced` ; `model` = `SUPPLIERS`) est redirigée par `init_session`. `open_section` mène à un écran du catalogue ou de Système ; `health_link` donne l'écran qui corrige un point de santé. Les réglages vivent dans des clés `opt_*` pour survivre au changement de page ; la facture déposée est gardée dans `ss.preloaded_pdf` (`WizardPdf`).
 
 - **`etat.py`** : constantes de navigation, `init_session`, `go`, `open_section`, `read_secrets` et `init_store` (`@st.cache_resource` : en cas d'erreur, retour aux JSON locaux avec le message), `health_points`, `AppData` (config chargée une fois par exécution et passée aux pages).
 - **`bandeau.py`** : `render_header` (HTML/CSS via `st.html`, classes `ws-hdr-*`, planche dessinée en CSS car le SVG est filtré ; à revérifier après une mise à jour de Streamlit), `render_breadcrumb`.
-- **`accueil.py`** : `render_landing`, `render_home` (grille de 5 cartes : ➕ créer, détection automatique, un fournisseur par carte), navigation `pick_model` / `back_home` / `use_model` / `open_suppliers`. `render_suppliers` : vue « 🗂️ Gérer les fournisseurs » (bouton sous « 🏠 Accueil ») qui affiche les modèles de facture (`editeur_config.render_invoice_models`, fragment autour de `_formats_tab`) ; « ← Retour aux modèles » relance la page, la grille relit donc la config.
+- **`accueil.py`** : `render_landing` (3 cartes), `render_home` (grille de 5 cartes : ➕ créer, détection automatique, un fournisseur par carte), navigation `pick_model` / `back_home` / `use_model` / `open_suppliers`. `render_suppliers` : page « 🚚 Fournisseurs » qui affiche les modèles de facture (`editeur_config.render_invoice_models`, fragment autour de `_formats_tab`) ; quitter la page relance l'application, la grille relit donc la config.
 - **`page_analyse.py`** : `render_model_header` (logo, versions, archivage), `render_convert` (dépôt, contrôle du modèle, mode debug, étape 2 éditable avec indicateurs et répartition, étape 3 aperçu éditable et CSV daté). `_analyze` est mis en cache par contenu.
-- **`page_parametres.py`** : `render_settings` et ses 5 sections ; s'affiche **avant** le chargement de la config, pour rester accessible si elle est invalide.
-- **`editeur_config.py`** : écrans de Données métier (`render_business_config`, fragment Streamlit : `_families_tab` / `_family_form`, `_brands_tab`, `_collections_tab`, `_sizes_tab`, `_words_tab`), modèles de facture (`_formats_tab`) et JSON brut (`render_raw_json`), via `load_json` / `save_json` : identique en JSON ou Google Sheets. Une fiche relit les documents au moment d'enregistrer et n'écrit que ceux qui changent.
+- **`page_parametres.py`** : `render_settings` (Catalogue produits : menu avec points de santé, écrans du catalogue, prix et colonnes du CSV) ; s'affiche **avant** le chargement de la config, comme la page Fournisseurs, pour rester accessible si elle est invalide.
+- **`page_preferences.py`**, **`page_systeme.py`** : Préférences (thème, compte, records) et « Système et dépannage » (`render_system` : santé, Google Sheet, outils avancés), réservé à la connexion quand elle existera.
+- **`editeur_config.py`** : écrans du catalogue (`render_business_config(écran)`, fragment Streamlit : `_families_tab` / `_family_form`, `_brands_tab`, `_collections_tab`, `_sizes_tab`, `_words_tab`), modèles de facture (`_formats_tab`) et JSON brut (`render_raw_json`), via `load_json` / `save_json` : identique en JSON ou Google Sheets. Une fiche relit les documents au moment d'enregistrer et n'écrit que ceux qui changent.
 - **`assistant.py`** : 6 écrans (facture exemple, fournisseur et n° de TVA, colonnes avec aperçu annoté, tailles, vérification, enregistrement). État dans `ss['wiz']` ; aucune règle : tout vient de `template_builder`, `quality`, `identifiers`, `page_image`, `diagnostic_bundle`. Enregistrement désactivé tant qu'un contrôle ⛔ subsiste ; fournisseur déjà enregistré : choix entre nouvelle version et correction de la version ouverte.
 - **`debug.py`**, **`onglets_diagnostic.py`** : panneau de debug ; diagnostic et journal.
 
@@ -198,7 +201,7 @@ Un seul : **`app.py`**, lancé par `streamlit run app.py` (ou `Demarrer.bat`). S
 Grille → « ➕ Créer un nouveau modèle » (ou « ✏️ Modifier ce modèle avec cette facture ») → `interface/assistant.py` : `propose_template` → choix de l'utilisateur → `evaluate` + `quality_report` → `upsert_template` + `save_json`.
 
 ### Scénario 3 — Modifier la configuration
-Paramètres Shopify → Données métier → édition → contrôles immédiats (`fiches_config.*_problems`, `tables_config.validate_*`) → décomposition en documents (`fiches_config.docs_from_*`) → `save_json` → source active (JSON atomique, ou seuls les onglets modifiés du Google Sheet). Modification directe dans le Google Sheet : relue à l'expiration du cache (~30 s) ou via 🔄 Recharger.
+Catalogue produits (ou Fournisseurs) → édition → contrôles immédiats (`fiches_config.*_problems`, `tables_config.validate_*`) → décomposition en documents (`fiches_config.docs_from_*`) → `save_json` → source active (JSON atomique, ou seuls les onglets modifiés du Google Sheet). Modification directe dans le Google Sheet : relue à l'expiration du cache (~30 s) ou via 🔄 Recharger.
 
 ---
 
@@ -221,7 +224,7 @@ Paramètres Shopify → Données métier → édition → contrôles immédiats 
 
 ### Exemples de recettes
 - **Nouveau fournisseur** : « ➕ Créer un nouveau modèle » (assistant), logo dans `assets/logos/<slug>.png`.
-- **Nouvelle famille de produits** : Données métier → 👕 Familles de produits → ➕ Nouvelle famille (une seule fiche). Un nouveau **`kind`** exige en plus : `VALID_KINDS` (`stockage/sources.py`), `KIND_CHOICES` (`stockage/fiches_config.py`) et une branche dans `normalizer.normalize_item`.
+- **Nouvelle famille de produits** : Catalogue produits → 👕 Familles de produits → ➕ Nouvelle famille (une seule fiche). Un nouveau **`kind`** exige en plus : `VALID_KINDS` (`stockage/sources.py`), `KIND_CHOICES` (`stockage/fiches_config.py`) et une branche dans `normalizer.normalize_item`.
 - **Nouvelle colonne Shopify à remplir** : clé dans `values` de `build_dataframe` (nom **exact** du template) et champ dans `Product` si la valeur vient des règles.
 
 ---

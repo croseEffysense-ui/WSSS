@@ -29,7 +29,7 @@ from stockage.tables_config import (
     FORMAT_COLUMNS, clean_list, sort_section, text_df, validate_formats, validate_size_charts, validate_templates,
 )
 
-from .etat import CATALOG_SCREENS, catalog_section, ss
+from .etat import CATALOG_SCREENS, S_SHEET, SETTINGS, SUPPLIERS_TITLE, catalog_section, open_section, ss
 from .theme import mark_columns
 
 
@@ -295,7 +295,7 @@ def _family_form(family: Family, families: list[Family], allowed: list[str], cha
     if not is_new:
         with b_del.popover("🗑️ Supprimer", disabled=bool(users),
                            help=f"Impossible : type par défaut du modèle {', '.join(users)}. Changez d'abord ce modèle "
-                           "(🗂️ Gérer les fournisseurs)." if users else None):
+                           f"({SUPPLIERS_TITLE})." if users else None):
             st.caption(f"Supprimer « {family.name} », son Type Shopify et ses collections ? Les produits de cette "
                        "famille ne seront plus reconnus.")
             if st.button("Oui, supprimer", key=k + "delete", type="primary"):
@@ -491,7 +491,7 @@ def _words_tab() -> None:
         )
 
 
-# ----------------------------- Modèles de facture (🗂️ Gérer les fournisseurs) -----------------------------
+# ----------------------------- Modèles de facture (page 🚚 Fournisseurs) -----------------------------
 def _is_template(entry: dict) -> bool:
     return bool(entry.get("table"))
 
@@ -614,7 +614,7 @@ def _formats_tab() -> None:
 
 @st.fragment  # _formats_tab se recharge par st.rerun(scope="fragment") : il doit tourner dans un fragment
 def render_invoice_models() -> None:
-    """Modèles de facture des fournisseurs (vue « 🗂️ Gérer les fournisseurs » de la grille)."""
+    """Modèles de facture des fournisseurs (page « 🚚 Fournisseurs »)."""
     _formats_tab()
 
 
@@ -633,7 +633,7 @@ devient le nom du produit. Exemple : `Santa Cruz Screaming Hand Tee Black M`
 
 ➡️ **Santa Cruz - T-Shirt - Screaming Hand - Black**, variante Taille **M**. Les lignes qui donnent le même titre
 forment un seul produit. Ce qui n'est pas reconnu reste dans le titre : corrigez-le à l'étape 2, ou ajoutez le mot
-manquant au bon endroit. Les alertes ⚠️ de l'étape 2 et la section 📋 Santé de la configuration disent ce qui manque.
+manquant au bon endroit. Les alertes ⚠️ de l'étape 2 et Préférences → 📋 Santé de la configuration disent ce qui manque.
 """
 
 
@@ -643,17 +643,12 @@ SCREEN_RENDERERS = {SCREEN_FAMILIES: _families_tab, SCREEN_BRANDS: _brands_tab, 
                     SCREEN_SIZES: _sizes_tab, SCREEN_WORDS: _words_tab}
 
 
-def _badge(section: str, health: list[str]) -> str:
-    """Libellé de l'écran + nombre de points de santé qui le concernent (menu de Paramètres Shopify)."""
-    n = sum(1 for h in health if h.startswith(section))
-    return f"{section} ({n})" if n else section
-
-
 @st.fragment  # les éditeurs se rechargent seuls (st.rerun(scope="fragment")), comme dans l'ancienne fenêtre
 def render_business_config(section: str) -> None:
-    """Consultation/édition d'un écran du catalogue (Paramètres Shopify, menu de gauche) : aide, essai, éditeur."""
-    if CATALOG_SCREENS.get(ss.get("settings_section")) != section:  # « Gérer la liste » (_goto) : autre écran du menu
-        st.rerun()  # page entière : le menu de gauche suit
+    """Consultation/édition d'un écran du catalogue (Catalogue produits, menu de gauche) : aide, essai, éditeur."""
+    # Un bouton du fragment a changé d'écran (« Gérer la liste ») ou de page (lien Google Sheet) : page entière
+    if ss.get("page") != SETTINGS or CATALOG_SCREENS.get(ss.get("settings_section")) != section:
+        st.rerun()
     with st.expander("❓ Comment l'application lit une désignation"):
         st.markdown(HELP_MD)
     with st.expander("🔎 Essayer une désignation"):
@@ -662,12 +657,11 @@ def render_business_config(section: str) -> None:
     st.divider()
     SCREEN_RENDERERS[section]()
     store = get_store()
-    if store.url:
-        st.info(
-            f"Les modifications sont enregistrées dans **{store.description}** : partagées avec toute l'équipe. "
-            "Les personnes qui modifient le Sheet directement sont prises en compte sous ~30 s (ou via « Recharger »)."
-        )
-        st.link_button("📄 Ouvrir le Google Sheet", store.url)
+    if store.url:  # le détail et « 📄 Ouvrir le Google Sheet » : Préférences → Système → Google Sheet
+        c_where, c_link = st.columns([4, 1], vertical_alignment="center")
+        c_where.caption(f"💾 Modifications enregistrées dans **{store.description}**, partagées avec toute l'équipe.")
+        c_link.button("📚 Google Sheet", key="cat-goto-sheet", on_click=open_section, args=(S_SHEET,), width="stretch",
+                      help="Préférences → Système et dépannage → Base de données Google Sheet : ouvrir, recharger, diagnostic.")
     else:
         st.info(
             "Les modifications sont écrites dans le dossier `config/`. En local, pensez à les committer sur GitHub ; "
@@ -677,7 +671,7 @@ def render_business_config(section: str) -> None:
 
 
 def render_raw_json() -> None:
-    """Vue et export du JSON brut d'un fichier de config (Paramètres Shopify → Avancé)."""
+    """Vue et export du JSON brut d'un fichier de config (Préférences → Système → Outils avancés)."""
     name = st.selectbox("Fichier", [DOC_RULES, DOC_MAPPING, DOC_COLLECTIONS, DOC_FORMATS, DOC_SIZES])
     alpha = st.toggle("🔤 Afficher les clés par ordre alphabétique", key="raw_sort", help="Affichage seulement : le fichier n'est pas modifié.")
     text = json.dumps(load_json(name), ensure_ascii=False, indent=2, sort_keys=alpha)

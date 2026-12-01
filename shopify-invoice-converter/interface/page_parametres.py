@@ -1,36 +1,19 @@
-"""Page « Paramètres Shopify » : menu des sections à gauche, section choisie à droite."""
-from __future__ import annotations
+"""Page « 🏷️ Catalogue produits » (ex-« Paramètres Shopify ») : menu des écrans à gauche, écran choisi à droite.
 
-import os
-from typing import Optional
+Santé, Google Sheet et Avancé sont passés dans Préférences → « 🔧 Système et dépannage » (interface/page_systeme.py).
+"""
+from __future__ import annotations
 
 import streamlit as st
 
-from stockage.config import get_store, template_columns
+from stockage.config import template_columns
 
-from .editeur_config import BUSINESS_SECTIONS, _badge, render_business_config, render_raw_json
-from .etat import (
-    ANALYZE, CATALOG_SCREENS, S_CONVERT, S_HEALTH, S_SHEET, SETTINGS_SECTIONS, SUPPLIERS, catalog_section,
-    health_points, init_store, log, open_section, read_secrets, ss,
-)
-from .onglets_diagnostic import render_diagnostics
+from .editeur_config import render_business_config
+from .etat import CATALOG_SCREENS, SETTINGS, SETTINGS_SECTIONS, health_link, health_points, ss
 
 
 def _keep_section() -> None:
     ss.settings_section = ss.w_section
-
-
-def _advanced_settings() -> None:
-    ss.opt_debug = st.toggle(
-        "🐞 Mode debug",
-        value=ss.opt_debug,
-        key="w_debug",
-        help="Affiche sous le PDF déposé tout ce que l'application en extrait (texte, colonnes, lignes, méthodes testées).",
-    )
-    st.caption("Pour cette session seulement : désactivé à nouveau au rechargement de la page.")
-    st.divider()
-    st.markdown("**🧾 JSON brut de la configuration**")
-    render_raw_json()
 
 
 def _conversion_settings() -> None:
@@ -70,73 +53,20 @@ def _conversion_settings() -> None:
         st.caption(f"Template utilisé : template du dépôt ({len(template_columns())} colonnes).")
 
 
-def _storage_settings(store_error: Optional[str]) -> None:
-    if store_error:
-        st.error(f"Google Sheets indisponible : {store_error}")
-        st.caption("Mode de secours : fichiers JSON locaux. Le diagnostic ci-dessous localise le blocage.")
-        if st.button("🔁 Réessayer la connexion", help="Après correction des secrets ou du partage du Sheet"):
-            init_store.clear()
-            log.info("Nouvelle tentative de connexion demandée par l'utilisateur")
-            st.rerun()
-    active = get_store()
-    if active.url:
-        st.success(f"Connecté à {active.description}")
-        c_open, c_reload = st.columns(2)
-        c_open.link_button("📄 Ouvrir le Google Sheet", active.url, width="stretch")
-        if c_reload.button("🔄 Recharger", width="stretch", help="Relit le Google Sheet (utile après une modification directe)"):
-            active.refresh()
-            st.rerun()
-    elif not store_error:
-        st.info(f"{active.description}")
-        st.caption("Pour partager la config en équipe, connectez un Google Sheet (voir README).")
-    st.divider()
-    secrets, secrets_error = read_secrets()
-    render_diagnostics(secrets, dict(os.environ), secrets_error)
-
-
-def _health_settings() -> None:
-    st.caption(
-        "Points de la configuration métier à compléter ou à corriger (familles de produits, marques, collections, "
-        "tableaux de tailles, modèles de facture). « Corriger » ouvre le bon écran du menu : "
-        "ce diagnostic se met à jour à chaque enregistrement."
-    )
-    health, error = health_points()
-    if error:
-        st.error(f"Configuration illisible : {error}")
-        return
-    if not health:
-        st.success("Configuration complète ✅")
-        return
-    st.warning(f"**{len(health)} point(s) de configuration à compléter**")
-    for n, h in enumerate(health):
-        screen = next((s for s in BUSINESS_SECTIONS if h.startswith(s)), "")
-        c_text, c_fix = st.columns([5, 1], vertical_alignment="center")
-        c_text.markdown(f"- {h}")
-        if screen:
-            c_fix.button("Corriger", key=f"health-fix-{n}", on_click=open_section, args=(catalog_section(screen),),
-                         width="stretch")
-        elif "format" in h.lower() or "modèle" in h.lower():
-            c_fix.button("Corriger", key=f"health-fix-{n}", on_click=_open_suppliers, width="stretch",
-                         help="🗂️ Gérer les fournisseurs")
-
-
-def _open_suppliers() -> None:
-    """Callback : vue « 🗂️ Gérer les fournisseurs » (modèles de facture) de la page Analyser une facture."""
-    ss.page, ss.model = ANALYZE, SUPPLIERS
-
-
-def render_settings(store_error: Optional[str]) -> None:
-    """Page Paramètres Shopify : menu des sections à gauche, section choisie à droite."""
-    health, error = health_points()
-    count = " ⚠️" if error else (f" ({len(health)})" if health else "")
+def render_settings() -> None:
+    """Page Catalogue produits : menu des écrans à gauche (avec leurs points de santé), écran choisi à droite."""
+    health, _ = health_points()
+    counts = {}
+    for h in health:
+        link = health_link(h)
+        if link and link[0] == SETTINGS:
+            counts[link[1]] = counts.get(link[1], 0) + 1
     if ss.get("w_section") not in SETTINGS_SECTIONS:  # widget oublié après un changement de page
         ss.w_section = ss.settings_section
 
     def label(s: str) -> str:
-        """Libellé du menu : nombre de points de santé sur Santé et sur chaque écran du catalogue."""
-        if s in CATALOG_SCREENS:
-            return _badge(SETTINGS_SECTIONS[s], health)
-        return SETTINGS_SECTIONS[s] + (count if s == S_HEALTH else "")
+        """Libellé du menu + nombre de points de santé de l'écran."""
+        return SETTINGS_SECTIONS[s] + (f" ({counts[s]})" if counts.get(s) else "")
 
     c_menu, c_body = st.columns([1, 4], gap="large")
     with c_menu, st.container(border=True, key="settings-menu"):  # clé : menu stylé par interface/theme.py
@@ -148,11 +78,5 @@ def render_settings(store_error: Optional[str]) -> None:
         st.subheader(SETTINGS_SECTIONS[ss.settings_section])
         if ss.settings_section in CATALOG_SCREENS:
             render_business_config(CATALOG_SCREENS[ss.settings_section])
-        elif ss.settings_section == S_CONVERT:
-            _conversion_settings()
-        elif ss.settings_section == S_HEALTH:
-            _health_settings()
-        elif ss.settings_section == S_SHEET:
-            _storage_settings(store_error)
         else:
-            _advanced_settings()
+            _conversion_settings()

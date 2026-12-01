@@ -1,10 +1,13 @@
-"""Navigation de l'interface (AppTest) : bandeau sans bouton Aide, vue « Gérer les fournisseurs » depuis la grille."""
+"""Navigation de l'interface (AppTest) : accueil à 3 cartes, pages Fournisseurs et Catalogue produits, Préférences
+avec « Système et dépannage », liens directs et sessions d'une version précédente."""
 from pathlib import Path
 
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from interface.etat import ANALYZE, CATALOG_SCREENS, HOME, SETTINGS, SUPPLIERS
+from interface.etat import (
+    ANALYZE, CATALOG_SCREENS, HOME, PREFS, S_SHEET, SETTINGS, SUPPLIERS, SUPPLIERS_PAGE, SYSTEM_SECTIONS, health_link,
+)
 
 APP = str(Path(__file__).resolve().parents[2] / "app.py")
 
@@ -14,9 +17,11 @@ def app(monkeypatch):
     """Application en fichiers JSON locaux (jamais le Google Sheet), en lecture seule : aucun test n'enregistre."""
     monkeypatch.setenv("CONFIG_BACKEND", "json")
 
-    def run(page=HOME, model=None) -> AppTest:
+    def run(page=HOME, model=None, **state) -> AppTest:
         at = AppTest.from_file(APP, default_timeout=60)
         at.session_state["page"], at.session_state["model"] = page, model
+        for key, value in state.items():
+            at.session_state[key] = value
         return at.run()
 
     return run
@@ -31,36 +36,97 @@ def _trail(at: AppTest) -> str:
     return next(m.value for m in at.markdown if " › " in m.value)
 
 
-@pytest.mark.parametrize("page", [HOME, ANALYZE, SETTINGS])
+@pytest.mark.parametrize("page", [HOME, ANALYZE, SETTINGS, SUPPLIERS_PAGE, PREFS])
 def test_header_has_no_help_button(app, page):
     at = app(page)
     assert not at.exception
     assert not at.get("popover")  # sur ces pages, le seul popover était « ❓ Aide » du bandeau
 
 
-def test_grid_opens_suppliers_view_and_back(app):
+def test_landing_has_three_entries(app):
+    at = app()
+    assert {"landing-analyze", "landing-suppliers", "landing-settings"} <= {b.key for b in at.button}
+    _button(at, "landing-suppliers").click().run()
+    assert at.session_state["page"] == SUPPLIERS_PAGE and not at.exception
+
+
+def test_grid_opens_suppliers_page_and_back(app):
     at = app(ANALYZE)
     assert not at.exception
     _button(at, "manage-suppliers").click().run()
-    assert at.session_state["model"] == SUPPLIERS
+    assert at.session_state["page"] == SUPPLIERS_PAGE and at.session_state["model"] is None
     assert not at.exception
-    assert any("Gérer les fournisseurs" in s.value for s in at.subheader)
-    assert _trail(at) == "🏠 Accueil › 🧾 Analyser une facture › **🗂️ Gérer les fournisseurs**"
-    # Éditeur des modèles de facture présent (réutilisé de Données métier)
-    assert any(b.key == "save_templates" for b in at.button)
+    assert any(s.value == "🚚 Fournisseurs" for s in at.subheader)
+    assert _trail(at) == "🏠 Accueil › **🚚 Fournisseurs**"
+    assert any(b.key == "save_templates" for b in at.button)  # éditeur des modèles de facture
     _button(at, "suppliers-back").click().run()
-    assert at.session_state["model"] is None
+    assert at.session_state["page"] == ANALYZE
     assert any(b.key == "manage-suppliers" for b in at.button)  # retour sur la grille
 
 
-def test_suppliers_view_kept_when_going_through_home(app):
-    at = app(ANALYZE, SUPPLIERS)
-    _button(at, "go-home").click().run()
-    assert at.session_state["page"] == HOME and at.session_state["model"] == SUPPLIERS
+def test_suppliers_page_creates_model_with_wizard(app):
+    at = app(SUPPLIERS_PAGE)
+    _button(at, "suppliers-new").click().run()
     assert not at.exception
+    assert at.session_state["page"] == ANALYZE and at.session_state["model"] == "__assistant__"
 
 
-# ----------------------------- Données métier -----------------------------
+@pytest.mark.parametrize("page, expected", [(ANALYZE, SUPPLIERS_PAGE), (HOME, HOME)])
+def test_old_suppliers_view_redirected(app, page, expected):
+    """Session d'une version précédente (vue « Gérer les fournisseurs » de la grille) : la page Fournisseurs."""
+    at = app(page, SUPPLIERS)
+    assert not at.exception
+    assert at.session_state["page"] == expected and at.session_state["model"] is None
+
+
+# ----------------------------- Préférences → Système et dépannage -----------------------------
+@pytest.mark.parametrize("section", list(SYSTEM_SECTIONS))
+def test_system_sections_render_in_preferences(app, section):
+    at = app(PREFS, prefs_section=section)
+    assert not at.exception
+    assert any(s.value == SYSTEM_SECTIONS[section] for s in at.subheader)
+    assert _trail(at) == f"🏠 Accueil › ⚙️ Préférences › 🔧 Système et dépannage › **{SYSTEM_SECTIONS[section]}**"
+
+
+@pytest.mark.parametrize("section", list(SYSTEM_SECTIONS))
+def test_old_settings_system_section_moves_to_preferences(app, section):
+    """« Paramètres Shopify » d'une version précédente ouvert sur Santé, Google Sheet ou Avancé : Préférences."""
+    at = app(SETTINGS, settings_section=section, w_section=section)
+    assert not at.exception
+    assert at.session_state["page"] == PREFS and at.session_state["prefs_section"] == section
+
+
+def test_preferences_menu_switches_between_mine_and_system(app):
+    at = app(PREFS)
+    assert any(s.value == "🎨 Mes préférences" for s in at.subheader)
+    at.radio(key="w_prefs_system").set_value(S_SHEET).run()
+    assert not at.exception and at.session_state["prefs_section"] == S_SHEET
+    at.radio(key="w_prefs_mine").set_value("mine").run()
+    assert not at.exception and at.session_state["prefs_section"] == "mine"
+
+
+@pytest.mark.parametrize("point, expected", [
+    ("👕 Familles de produits : 2 famille(s) sans Type Shopify : A, B", (SETTINGS, "families")),
+    ("🛍️ Collections Shopify : aucune collection Shopify listée", (SETTINGS, "collections")),
+    ("Tailles : tableau « X » : taille en double", (SETTINGS, "sizes")),
+    ("Format « Y » ignoré : nom en double", (SUPPLIERS_PAGE, "")),
+    ("Réglages : aucun de nos identifiants (n° de TVA, domaine)", (PREFS, S_SHEET)),
+])
+def test_health_points_lead_to_the_right_screen(point, expected):
+    assert health_link(point) == expected
+
+
+def test_health_fix_button_opens_catalog_screen(app):
+    """Santé (Préférences) → « Corriger » : le bon écran du Catalogue produits (config de test : points présents)."""
+    at = app(PREFS, prefs_section="health")
+    fixes = [b for b in at.button if b.key.startswith("health-fix-")]
+    assert fixes
+    fixes[0].click().run()
+    assert not at.exception
+    assert at.session_state["page"] in (SETTINGS, SUPPLIERS_PAGE)
+
+
+# ----------------------------- Catalogue produits -----------------------------
 @pytest.mark.parametrize("section, screen", [(k, s) for k, s in CATALOG_SCREENS.items()])
 def test_catalog_screens_render(app, section, screen):
     """Chaque écran du catalogue s'affiche depuis le menu de gauche, avec l'aide et l'essai d'une désignation."""
@@ -72,7 +138,7 @@ def test_catalog_screens_render(app, section, screen):
     assert any(s.value == screen for s in at.subheader)
     assert any(e.label == "🔎 Essayer une désignation" for e in at.expander)
     assert not any(b.key == "save_templates" for b in at.button)  # modèles de facture : seulement dans « Gérer les fournisseurs »
-    assert _trail(at) == f"🏠 Accueil › ⚙️ Paramètres Shopify › **{screen}**"
+    assert _trail(at) == f"🏠 Accueil › 🏷️ Catalogue produits › **{screen}**"
 
 
 @pytest.mark.parametrize("business, expected", [

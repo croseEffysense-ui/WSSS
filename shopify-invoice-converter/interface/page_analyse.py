@@ -22,7 +22,7 @@ from stockage.sources import DOC_FORMATS, StorageError
 from .accueil import back_home, card_symbol, logo_image, pick_model
 from .assistant import WizardPdf, start_wizard
 from .debug import render_debug, render_supplier_section
-from .etat import WIZARD, AppData, log, ss
+from .etat import S_FAMILIES, SUPPLIERS_TITLE, WIZARD, AppData, log, open_section, ss
 from .theme import mark_columns
 
 SIZES_FROM_FORMAT = "Selon le format fournisseur"
@@ -54,7 +54,7 @@ def _size_settings(data: AppData, chosen, key: str) -> tuple[str, str]:
         [SIZES_FROM_FORMAT, SIZES_FR, *SIZE_SYSTEMS],
         key=f"sizes-{key}",
         help="Tailles US/UK converties en tailles françaises avec le tableau associé à la famille de produits "
-        "(Paramètres Shopify → 📏 Tableaux de tailles). Une taille écrite « US 9 » est toujours convertie ; S, M, L… jamais.",
+        "(Catalogue produits → 📏 Tableaux de tailles). Une taille écrite « US 9 » est toujours convertie ; S, M, L… jamais.",
     )
     system = {SIZES_FROM_FORMAT: template.get("size_system", ""), SIZES_FR: ""}.get(choice, choice)
     options = [NO_CHART, *data.size_chart_names]
@@ -119,7 +119,7 @@ def _render_versions(choice: str, versions: list[str], templates: dict[str, dict
     ss.model_version = pick
     with c_manage.popover("🗂️ Archiver une version", width="stretch"):
         st.caption("Une version archivée n'est plus proposée ni utilisée par la détection. Elle n'est pas supprimée : "
-                   "pour la rétablir, « 🗂️ Gérer les fournisseurs » (grille des modèles), colonne « Archivée » = non.")
+                   f"pour la rétablir, « {SUPPLIERS_TITLE} » (accueil ou grille des modèles), colonne « Archivée » = non.")
         for k in versions:
             st.button(f"Archiver {labels[k]}", key=f"archive-{k}", on_click=_archive_version,
                       args=(templates[k]["supplier"], templates[k]["version"]))
@@ -168,10 +168,13 @@ def _render_type_breakdown(rows: list[TypeCount], units: int) -> None:
                           delta_arrow="off")
                 st.caption(f"{r.refs} réf. · {_euros(r.value)}")
     if rows[0].unknown:
-        st.caption(
+        c_text, c_fix = st.columns([4, 1], vertical_alignment="center")
+        c_text.caption(
             f"{rows[0].icon} {rows[0].refs} référence(s) sans famille : ajoutez un mot de leur désignation à la bonne "
-            "famille dans Paramètres Shopify → « 👕 Familles de produits »."
+            "famille (Catalogue produits → « 👕 Familles de produits »). La facture reste déposée."
         )
+        c_fix.button("👕 Familles de produits", key="fix-unknown-families", width="stretch",
+                     on_click=open_section, args=(S_FAMILIES,))
     if len(rows) >= TYPE_CHART_MIN:
         with st.expander("📊 Graphique de la répartition"):
             st.bar_chart({"Type": [f"{r.icon} {r.label}" for r in rows], "Unités": [r.units for r in rows]},
@@ -352,9 +355,11 @@ def render_convert(choice: str, data: AppData) -> None:
     if untyped:
         st.warning(
             f"**{len(untyped)} produit(s) sans Type Shopify** : choisissez un Type dans le tableau ci-dessus, complétez la "
-            "fiche de leur famille (Paramètres Shopify → « 👕 Familles de produits »), "
+            "fiche de leur famille (Catalogue produits → « 👕 Familles de produits »), "
             "ou confirmez pour télécharger quand même."
         )
+        st.button("👕 Compléter les familles de produits", key="fix-untyped-families", on_click=open_section,
+                  args=(S_FAMILIES,), help="La facture reste déposée : « Convertir une facture » y ramène.")
         with st.expander("Voir les produits sans Type"):
             st.markdown("\n".join(f"- {t}" for t in untyped))
         confirmed = st.checkbox("Je confirme : télécharger avec des Types vides", key=f"untyped-{pdf.name}-{pdf.size}")

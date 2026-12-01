@@ -1,7 +1,9 @@
-"""Vue Préférences (roue crantée en haut à gauche) : apparence, records du mini-jeu ; la connexion viendra ici."""
+"""Vue Préférences (roue crantée en haut à gauche) : apparence, records du mini-jeu, et « 🔧 Système et dépannage »
+(santé, Google Sheet, outils avancés : interface/page_systeme.py) ; la connexion viendra ici."""
 from __future__ import annotations
 
 import logging
+from typing import Optional
 
 import pandas as pd
 import streamlit as st
@@ -9,17 +11,52 @@ import streamlit as st
 from stockage import records
 from stockage.config import load_scores, save_scores
 
-from .etat import ss
+from .etat import P_MINE, PREFS_SECTIONS, S_HEALTH, SYSTEM_SECTIONS, health_points, ss
+from .page_systeme import render_system
 from .theme import THEMES, request_theme, theme_choice
 
 log = logging.getLogger("converter.app")
 MEDALS = {1: "🥇", 2: "🥈", 3: "🥉"}
 
 
-def render_preferences() -> None:
+def _pick_mine() -> None:
+    ss.prefs_section = P_MINE
+
+
+def _pick_system() -> None:
+    ss.prefs_section = ss.w_prefs_system
+
+
+def render_preferences(store_error: Optional[str]) -> None:
+    """Menu à gauche (mes préférences, puis « 🔧 Système et dépannage »), section choisie à droite.
+
+    Deux radios pour un seul choix (`prefs_section`) : chacune est recalée sur ce choix avant d'être affichée, ce qui
+    suit aussi les liens directs (open_section).
+    """
+    health, error = health_points()
+    count = " ⚠️" if error else (f" ({len(health)})" if health else "")
+    ss.w_prefs_mine = P_MINE if ss.prefs_section == P_MINE else None
+    ss.w_prefs_system = ss.prefs_section if ss.prefs_section in SYSTEM_SECTIONS else None
+    c_menu, c_body = st.columns([1, 4], gap="large")
+    with c_menu, st.container(border=True, key="settings-menu"):  # même style que le menu du Catalogue produits
+        st.radio("Préférences", [P_MINE], key="w_prefs_mine", format_func=PREFS_SECTIONS.get,
+                 label_visibility="collapsed", on_change=_pick_mine)
+        st.markdown("**🔧 Système et dépannage**")
+        st.caption("🔒 Bientôt réservé à la connexion (administrateur).")
+        st.radio("Système et dépannage", list(SYSTEM_SECTIONS), key="w_prefs_system",
+                 format_func=lambda s: SYSTEM_SECTIONS[s] + (count if s == S_HEALTH else ""),
+                 label_visibility="collapsed", on_change=_pick_system)
+    with c_body:
+        st.subheader(PREFS_SECTIONS[ss.prefs_section])
+        if ss.prefs_section == P_MINE:
+            _my_preferences()
+        else:
+            render_system(ss.prefs_section, store_error)
+
+
+def _my_preferences() -> None:
     """Deux cartes : le thème (clair, sombre ou comme l'ordinateur) et l'emplacement réservé au compte ;
     dessous, le tableau des records du mini-jeu du bandeau."""
-    st.subheader("Préférences")
     c_look, c_account = st.columns(2, gap="large")
     with c_look, st.container(border=True, key="ws-card-prefs-theme"):
         st.markdown("#### 🎨 Apparence")

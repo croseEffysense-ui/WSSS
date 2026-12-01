@@ -6,7 +6,10 @@ from pathlib import Path
 
 import streamlit as st
 
-from .etat import ANALYZE, HOME, PREFS, SETTINGS, SETTINGS_SECTIONS, SUPPLIERS, WIZARD, go, ss
+from .etat import (
+    ANALYZE, HOME, PREFS, PREFS_SECTIONS, SETTINGS, SETTINGS_SECTIONS, SETTINGS_TITLE, SUPPLIERS_PAGE, SUPPLIERS_TITLE,
+    SYSTEM_SECTIONS, WIZARD, go, ss,
+)
 from .jeu_piste import render_track_game
 
 BRAND_LOGO = Path(__file__).resolve().parent.parent / "assets" / "brand" / "wallstreet-logo.png"
@@ -72,22 +75,26 @@ def render_header() -> None:
 
 
 def render_prefs_button() -> None:
-    """Roue crantée en haut à gauche, sur toutes les pages : ouvre la vue Préférences (thème ; connexion à venir)."""
+    """Roue crantée en haut à gauche, sur toutes les pages : ouvre la vue Préférences (thème, système ; connexion à venir)."""
     st.button(":material/settings:", key="go-prefs", type="tertiary", on_click=go, args=(PREFS,),
-              help="Préférences : thème clair ou sombre (connexion à venir)")
+              help="Préférences : thème, records, système et dépannage (connexion à venir)")
 
 
 def render_breadcrumb() -> None:
     """Fil d'Ariane (page courante en gras) et retour à l'accueil, sur toutes les pages sauf l'accueil."""
     trail = ["🏠 Accueil"]
     if ss.page == ANALYZE:
-        step = {None: "Choix du modèle", WIZARD: "Assistant de création de modèle",
-                SUPPLIERS: "🗂️ Gérer les fournisseurs"}.get(ss.model, f"Modèle {ss.model}")
-        trail += ["🧾 Analyser une facture", step]
+        step = {None: "Choix du modèle", WIZARD: "Assistant de création de modèle"}.get(ss.model, f"Modèle {ss.model}")
+        trail += ["🧾 Convertir une facture", step]
+    elif ss.page == SUPPLIERS_PAGE:
+        trail += [SUPPLIERS_TITLE]
     elif ss.page == SETTINGS:
-        trail += ["⚙️ Paramètres Shopify", SETTINGS_SECTIONS[ss.settings_section]]
+        trail += [SETTINGS_TITLE, SETTINGS_SECTIONS[ss.settings_section]]
     elif ss.page == PREFS:
-        trail += ["🎨 Préférences"]
+        trail += ["⚙️ Préférences"]
+        if ss.prefs_section in SYSTEM_SECTIONS:
+            trail += ["🔧 Système et dépannage"]
+        trail += [PREFS_SECTIONS[ss.prefs_section]]
     c_trail, c_home = st.columns([5, 1], vertical_alignment="center")
     c_trail.markdown(" › ".join([*trail[:-1], f"**{trail[-1]}**"]))
     if ss.page != HOME:

@@ -1,4 +1,4 @@
-"""Diagnostic de connexion + journal d'exécution (affichés dans Paramètres Shopify → Base de données Google Sheet)."""
+"""Diagnostic de connexion + journal d'exécution (affichés dans Préférences → Système et dépannage → Base de données Google Sheet)."""
 from __future__ import annotations
 
 from typing import Mapping, Optional
