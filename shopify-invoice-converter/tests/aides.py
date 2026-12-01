@@ -97,6 +97,13 @@ class FakeGateway:
         self.writes.append(name)
         self.sheets[name] = [list(r) for r in rows]
 
+    def titles(self):  # migration : onglets présents, dans l'ordre
+        return list(self.sheets)
+
+    def rename(self, old, new):
+        self.writes.append(f"{old} -> {new}")
+        self.sheets = {(new if k == old else k): v for k, v in self.sheets.items()}
+
 
 def _local():
     from stockage.sources import LocalJsonStore

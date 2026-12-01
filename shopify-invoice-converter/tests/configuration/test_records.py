@@ -85,25 +85,28 @@ def test_max_plausible_score_follows_speed_curve():
     assert b - a == pytest.approx(520 * 10 / 50 * 1.1, abs=1)
 
 
-# ----------------------------- Stockage : onglet « scores » -----------------------------
+# ----------------------------- Stockage : onglet « Records du jeu » -----------------------------
 def test_scores_sheet_roundtrip():
-    from stockage.sources import DOC_SCORES, SHEET_SCHEMAS, doc_to_sheets, sheets_to_doc
+    from stockage.sources import DOC_SCORES, SHEET_SCHEMAS, T_SCORES, doc_to_sheets, sheets_to_doc
     doc = {"scores": [{"pseudo": "Tony Hawk", "score": "120", "date": "2026-12-01 10:00"},
                       {"pseudo": "Leticia Bufoni", "score": "80", "date": "2026-12-01 11:00"}]}
     sheets = doc_to_sheets(DOC_SCORES, doc)
-    assert sheets["scores"][0] == SHEET_SCHEMAS["scores"] == ["pseudo", "score", "date"]
+    assert sheets[T_SCORES][0] == SHEET_SCHEMAS[T_SCORES] == ["Pseudo", "Score", "Date"]
     assert sheets_to_doc(DOC_SCORES, sheets) == doc
-    # Colonnes dans un autre ordre (édition à la main) : lues quand même
+    # Colonnes dans un autre ordre (édition à la main), anciens noms anglais : lues quand même
+    assert sheets_to_doc(DOC_SCORES, {T_SCORES: [["date", "score", "pseudo"], ["d", "5", "Z"], ["", "", ""]]}) == {
+        "scores": [{"pseudo": "Z", "score": "5", "date": "d"}]}
+    # Ancien format (onglet « scores ») : toujours lu
     assert sheets_to_doc(DOC_SCORES, {"scores": [["date", "score", "pseudo"], ["d", "5", "Z"], ["", "", ""]]}) == {
         "scores": [{"pseudo": "Z", "score": "5", "date": "d"}]}
 
 
 def test_sheets_store_creates_empty_scores_tab_and_saves():
-    from stockage.sources import DOC_SCORES, SheetsStore
+    from stockage.sources import DOC_SCORES, T_SCORES, SheetsStore
     gw = FakeGateway()
     store = SheetsStore(gw, seed=_local())
     assert store.load(DOC_SCORES) == {"scores": []}
-    assert gw.sheets["scores"] == [["pseudo", "score", "date"]]  # créé avec l'en-tête seul, jamais recopié du local
+    assert gw.sheets[T_SCORES] == [["Pseudo", "Score", "Date"]]  # créé avec l'en-tête seul, jamais recopié du local
     board = records.add_score([], "Rayssa Leal", 77, "2026-12-01 10:00")
     store.save(DOC_SCORES, {"scores": [{k: str(r[k]) for k in r} for r in board]})
     store.refresh()
@@ -112,26 +115,24 @@ def test_sheets_store_creates_empty_scores_tab_and_saves():
 
 def test_old_sheet_without_scores_tab_loads_and_tolerates_read_only():
     """Sheet existant d'avant le mini-jeu, en lecture seule : la config se charge, les records sont vides."""
-    from stockage.sources import ALL_SHEETS, DOC_SCORES, SheetsStore, StorageError, doc_to_sheets
+    from stockage.sources import ALL_SHEETS, DOC_SCORES, T_SCORES, SheetsStore, StorageError, docs_to_sheets
     from stockage.sources import DOC_SHEETS
 
     class ReadOnlyScores(FakeGateway):
         def write(self, name, rows):
-            if name == "scores":
-                raise StorageError("Échec pendant « écriture de l'onglet « scores » » — droit refusé")
+            if name == T_SCORES:
+                raise StorageError(f"Échec pendant « écriture de l'onglet « {T_SCORES} » » — droit refusé")
             super().write(name, rows)
 
     gw = ReadOnlyScores()
-    for doc, tabs in DOC_SHEETS.items():  # toutes les données existantes, sans l'onglet « scores »
-        if doc != DOC_SCORES:
-            rows = doc_to_sheets(doc, _local().load(doc))
-            gw.sheets.update({t: rows[t] for t in tabs})
+    # toutes les données existantes, sans l'onglet « Records du jeu »
+    gw.sheets.update(docs_to_sheets({doc: _local().load(doc) for doc in DOC_SHEETS if doc != DOC_SCORES}))
     gw.writes = []
     store = SheetsStore(gw, seed=_local())
     assert store.load("product_type_mapping.json") == _strip(_local().load("product_type_mapping.json"))
     assert store.load(DOC_SCORES) == {"scores": []}
-    assert "scores" not in gw.sheets and gw.writes == []  # aucune autre écriture (pas de migration)
-    assert "scores" in ALL_SHEETS
+    assert T_SCORES not in gw.sheets and gw.writes == []  # aucune autre écriture (pas de migration)
+    assert T_SCORES in ALL_SHEETS
 
 
 def test_local_store_scores_roundtrip(tmp_path, monkeypatch):

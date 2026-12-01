@@ -49,7 +49,7 @@ def save_json(name: str, data: dict) -> None:
 
 
 def load_scores() -> list[dict]:
-    """Records du mini-jeu, classés ; liste vide si le fichier local ou l'onglet « scores » manque encore."""
+    """Records du mini-jeu, classés ; liste vide si le fichier local ou l'onglet « Records du jeu » manque encore."""
     try:
         return records.top(load_json(DOC_SCORES).get("scores", []))
     except FileNotFoundError:
@@ -114,7 +114,7 @@ def config_health(
     keys = [f.type_key for f in families]
     dupes = sorted({k for k in keys if keys.count(k) > 1})
     if dupes:
-        issues.append(f"{SCREEN_FAMILIES} : code interne en double (Google Sheet, onglet product_types) : {', '.join(dupes)}")
+        issues.append(f"{SCREEN_FAMILIES} : code interne en double (Google Sheet, onglet « Types de produits », colonne Code) : {', '.join(dupes)}")
     issues += [f"{SCREEN_FAMILIES} : {m}" for found in keyword_conflicts(families).values() for m in found]
     if not collections.get("allowed"):
         issues.append(f"{SCREEN_COLLECTIONS} : aucune collection Shopify listée")

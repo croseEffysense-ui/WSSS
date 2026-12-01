@@ -97,12 +97,12 @@ def test_hidden_fields_are_kept_per_version():
 def test_sheet_round_trip_with_versions():
     from stockage.sources import doc_to_sheets, sheets_to_doc
     doc = {"formats": [V1, {**V2, "archived": True}, OTHER]}
-    sheet = doc_to_sheets("supplier_formats.json", doc)["supplier_formats"]
+    sheet = doc_to_sheets("supplier_formats.json", doc)["Modèles de facture"]
     header = sheet[0]
-    assert header[-4:] == ["version", "version_label", "created", "archived"]
+    assert header[-4:] == ["Version", "Libellé de version", "Créée le", "Archivée"]
     row2 = dict(zip(header, sheet[2]))
-    assert (row2["version"], row2["version_label"], row2["created"], row2["archived"]) == ("2", "factures depuis mars 2026", "2026-03-02", "oui")
-    assert dict(zip(header, sheet[1])).get("version", "") == ""  # version 1 : cellule vide, comme les modèles existants
+    assert (row2["Version"], row2["Libellé de version"], row2["Créée le"], row2["Archivée"]) == ("2", "factures depuis mars 2026", "2026-03-02", "oui")
+    assert dict(zip(header, sheet[1])).get("Version", "") == ""  # version 1 : cellule vide, comme les modèles existants
     back = sheets_to_doc("supplier_formats.json", doc_to_sheets("supplier_formats.json", doc))
     assert formats_from_doc(back)[1] == formats_from_doc(doc)[1]
     v2 = back["formats"][1]

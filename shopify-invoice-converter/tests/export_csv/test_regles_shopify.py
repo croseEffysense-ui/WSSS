@@ -114,10 +114,11 @@ def test_declared_units_from_invoice_text():
 
 
 def test_sheets_roundtrip_brand_collections_and_title_ignore():
-    from stockage.sources import doc_to_sheets, sheets_to_doc
+    from stockage.sources import T_BRANDS, T_TYPES, doc_to_sheets, sheets_to_doc
     coll = {"allowed": ["A", "B"], "by_type_key": {"tee": ["A", "B"], "cap": "A"}, "by_brand": {"Vans": "B"}}
     sheets = doc_to_sheets("collections.json", coll)
-    assert sheets["collections_by_type"][1:] == [["tee", "A"], ["tee", "B"], ["cap", "A"]]
+    assert sheets[T_TYPES][1:] == [["", "tee", "", "", "", "", "A ; B"], ["", "cap", "", "", "", "", "A"]]
+    assert sheets[T_BRANDS][1:] == [["Vans", "B"]]
     assert sheets_to_doc("collections.json", sheets) == coll
     rules = {"brands": ["X"], "colors": [], "product_types": [], "sized_numeric_kinds": ["apparel"], "own_identifiers": ["FR1"],
              "title_ignore": ["(EU)"]}

@@ -123,7 +123,7 @@ def health_link(point: str) -> tuple[str, str] | None:
         return SETTINGS, catalog_section(screen)
     if point.startswith("Tailles :"):  # contrôle des tableaux de tailles (validate_charts)
         return SETTINGS, S_SIZES
-    if point.startswith("Réglages :"):  # nos identifiants : onglet settings du Google Sheet (pas encore d'éditeur)
+    if point.startswith("Réglages :"):  # nos identifiants : onglet Réglages du Google Sheet (pas encore d'éditeur)
         return PREFS, S_SHEET
     if "format" in point.lower() or "modèle" in point.lower():
         return SUPPLIERS_PAGE, ""

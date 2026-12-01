@@ -89,13 +89,15 @@ def test_sort_section_alphabetical_for_every_config_tab():
 
 def test_sheets_roundtrip_of_size_charts_and_type_chart():
     from aides import FakeGateway, _local, _strip
-    from stockage.sources import SheetsStore
+    from stockage.sources import T_SIZES, T_TYPES, SheetsStore
     gw = FakeGateway()
     store = SheetsStore(gw, seed=_local())
     assert store.load("size_conversions.json") == _strip(_local().load("size_conversions.json"))
-    assert gw.sheets["size_conversions"][0] == ["chart", "system", "from", "to"]
+    assert gw.sheets[T_SIZES][0] == ["Tableau", "Système", "Taille d'origine", "Taille FR"]
     pants = next(t for t in store.load("product_rules.json")["product_types"] if t["type_key"] == "pants")
     assert pants["size_chart"] == "Pantalons"
-    gw.sheets["product_types"] = [["keywords", "type_key", "kind", "label"], ["tee", "tee", "apparel", "T-Shirt"]]  # Sheet ancien
+    # colonne facultative « Tableau de tailles » absente
+    gw.sheets[T_TYPES] = [["Mot du titre", "Code", "Mots reconnus", "Variantes", "Type Shopify", "Collections"],
+                          ["T-Shirt", "tee", "tee", "apparel"]]
     store.refresh()
     assert store.load("product_rules.json")["product_types"] == [{"keywords": ["tee"], "type_key": "tee", "kind": "apparel", "label": "T-Shirt"}]

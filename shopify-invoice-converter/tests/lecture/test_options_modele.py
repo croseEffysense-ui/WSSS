@@ -180,10 +180,10 @@ def test_sheets_roundtrip_with_all_options():
     doc = {"formats": [entry, {"name": "Fin", "columns": ["qty"], "notes": ""}]}
     back = sheets_to_doc("supplier_formats.json", doc_to_sheets("supplier_formats.json", doc))
     assert back == doc
-    sheet = doc_to_sheets("supplier_formats.json", doc)["supplier_formats"]
+    sheet = doc_to_sheets("supplier_formats.json", doc)["Modèles de facture"]
     header = sheet[0]
-    assert sheet[1][header.index("ignore_lines")] == "Palette ; Port"
-    assert sheet[1][header.index("reference")] == "lignes = 6 ; unités = 7 ; total = 322.34"
+    assert sheet[1][header.index("Lignes ignorées")] == "Palette ; Port"
+    assert sheet[1][header.index("Totaux de référence")] == "lignes = 6 ; unités = 7 ; total = 322.34"
 
 
 # ----------------------------- Libellés du total et des unités -----------------------------

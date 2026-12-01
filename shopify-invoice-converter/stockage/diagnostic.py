@@ -25,14 +25,29 @@ from .sources import (
     DOC_MAPPING,
     DOC_RULES,
     DOC_SCORES,
+    FORMAT_EMPTY,
+    FORMAT_NEW,
+    FORMAT_OLD,
+    LEGACY_SHEETS,
     SCOPES,
-    SHEET_SCHEMAS,
+    SETTING_LABELS,
+    T_BRANDS,
+    T_COLLECTIONS,
+    T_SETTINGS,
+    T_TYPES,
+    VALID_KINDS,
     ConfigStore,
+    Rows,
     StorageError,
+    _is_no,
+    _settings,
+    _split_list,
     build_store,
+    describe_columns,
     describe_service_account,
     explain_google_error,
     extract_spreadsheet_id,
+    header_key,
     normalize_service_account,
     read_table,
     resolve_settings,
@@ -102,6 +117,62 @@ def secrets_toml_problem() -> Optional[str]:
         if f.exists and f.toml_error:
             return f"{f.path} — {f.toml_error}"
     return None
+
+
+def sheet_format(titles) -> str:
+    """Format d'après les onglets présents (même vides) : le format actuel l'emporte dès qu'un de ses onglets existe."""
+    titles = set(titles)
+    if titles & set(ALL_SHEETS):
+        return FORMAT_NEW
+    return FORMAT_OLD if titles & set(LEGACY_SHEETS) else FORMAT_EMPTY
+
+
+def _lines(rows: Rows, sheet: str) -> list[tuple[int, dict[str, str]]]:
+    """(n° de ligne dans le Sheet, enregistrement) pour les lignes non vides d'un onglet."""
+    header = list(rows[0]) if rows else []
+    return [(n, rec[0]) for n, r in enumerate(rows[1:], start=2) if (rec := read_table([header, r], sheet))]
+
+
+def sheet_content_problems(sheets: Mapping[str, Rows]) -> list[str]:
+    """Erreurs de saisie probables dans les onglets du format actuel (collections inconnues, « , » au lieu de « ; »,
+    codes en double, lignes sans effet). Points à vérifier : l'application charge quand même."""
+    out: list[str] = []
+    allowed = {c["collection"].lower() for c in read_table(list(sheets.get(T_COLLECTIONS) or []), T_COLLECTIONS)}
+
+    def check_collections(where: str, cell: str) -> None:
+        for c in _split_list(cell):
+            if c.lower() in allowed:
+                continue
+            parts = [p.strip() for p in c.split(",") if p.strip()]
+            tip = " : séparez les collections par « ; », pas par une virgule" if len(parts) > 1 and all(
+                p.lower() in allowed for p in parts) else " (absente de l'onglet Collections : faute de frappe ?)"
+            out.append(f"{where} : collection « {c} » inconnue{tip}")
+
+    seen: dict[str, int] = {}
+    for n, r in _lines(list(sheets.get(T_TYPES) or []), T_TYPES):
+        where = f"{T_TYPES}, ligne {n}" + (f" (code « {r['type_key']} »)" if r["type_key"] else "")
+        if not r["type_key"]:
+            out.append(f"{where} : pas de Code → ligne ignorée")
+            continue
+        if r["type_key"] in seen:
+            out.append(f"{where} : code déjà utilisé ligne {seen[r['type_key']]}")
+        seen.setdefault(r["type_key"], n)
+        if r["kind"] and r["kind"] not in VALID_KINDS:
+            out.append(f"{where} : Variantes « {r['kind']} » inconnue (permises : {', '.join(VALID_KINDS)})")
+        if not r["keywords"]:
+            out.append(f"{where} : aucun mot reconnu → ce type n'est jamais détecté")
+        check_collections(where, r["collections"])
+    for n, r in _lines(list(sheets.get(T_BRANDS) or []), T_BRANDS):
+        where = f"{T_BRANDS}, ligne {n} (« {r['brand'] or '?'} »)"
+        if r["detected"] and not _is_no(r["detected"]) and header_key(r["detected"]) not in ("oui", "yes"):
+            out.append(f"{where} : « {r['detected']} » dans Cherchée dans les factures (attendu : vide, oui ou non)")
+        check_collections(where, r["collections"])
+    settings = _settings(read_table(list(sheets.get(T_SETTINGS) or []), T_SETTINGS))
+    for key, label in SETTING_LABELS.items():
+        if key not in settings:
+            out.append(f"{T_SETTINGS} : ligne « {label} » absente → valeur par défaut utilisée")
+    out += [f"{T_SETTINGS} : réglage « {k} » inconnu, ignoré" for k in settings if k not in SETTING_LABELS]
+    return out
 
 
 def _pkg_version(name: str) -> str:
@@ -314,30 +385,50 @@ def run_diagnostics(
     # 12. Onglets attendus ---------------------------------------------------------------
     def tabs_step() -> Result:
         existing = set(ctx["titles"])
+        fmt = ctx["format"] = sheet_format(existing)
+        if fmt == FORMAT_OLD:
+            ctx["missing"], ctx["expected"] = [], [s for s in LEGACY_SHEETS if s in existing]
+            return "warn", (f"Sheet à l'ANCIEN format ({len(ctx['expected'])} onglets : brands, product_types, type_mapping…). "
+                            "L'application le lit, mais n'y enregistre plus la configuration."), (
+                "Faites migrer le Sheet après l'avoir sauvegardé : python -m stockage.migration --sheet (simulation), "
+                "puis --appliquer (README « Migrer le Google Sheet »).")
         missing = [s for s in ALL_SHEETS if s not in existing]
-        ctx["missing"] = missing
+        legacy = [s for s in LEGACY_SHEETS if s in existing]
+        ctx["missing"], ctx["expected"] = missing, ALL_SHEETS
+        notes = [f"Anciens onglets encore présents, ignorés : {legacy}"] if legacy else []
         if missing:
-            return "warn", f"Onglets manquants : {missing}", ("Ils seront créés et pré-remplis automatiquement au premier chargement "
-                                                              "(nécessite le rôle Éditeur). Vous pouvez aussi les créer à la main (voir README).")
-        return "ok", f"Les {len(ALL_SHEETS)} onglets attendus existent.", ""
-    add("Onglets attendus", tabs_step, needs="chain")
+            return "warn", "\n".join([f"Onglets manquants : {missing}", *notes]), (
+                "Ils seront créés et pré-remplis automatiquement au premier chargement (nécessite le rôle Éditeur). "
+                "Vous pouvez aussi les créer à la main (voir l'onglet Guide).")
+        if legacy:
+            return "warn", "\n".join([f"Les {len(ALL_SHEETS)} onglets attendus existent.", *notes]), (
+                "Renommez-les « ANCIEN · … » ou supprimez-les une fois la migration vérifiée (python -m stockage.migration "
+                "--sheet --appliquer s'en charge).")
+        return "ok", f"Les {len(ALL_SHEETS)} onglets attendus existent (format actuel).", ""
+    add("Format et onglets attendus", tabs_step, needs="chain")
 
     # 13. Lecture et validation des en-têtes ------------------------------------------------
     def read_step() -> Result:
-        present = [s for s in ALL_SHEETS if s in ctx["titles"]]
+        present = [s for s in ctx["expected"] if s in ctx["titles"]]
         if not present:
             return "info", "Aucun onglet à lire pour l'instant.", ""
         response = ctx["sh"].values_batch_get([f"'{n}'" for n in present])
-        lines, errors = [], []
+        lines, errors, sheets = [], [], {}
         for name, vr in zip(present, response.get("valueRanges", [])):
-            rows = vr.get("values", [])
+            rows = sheets[name] = vr.get("values", [])
             try:
                 n = len(read_table(rows, name))
                 lines.append(f"✔ {name} : {n} ligne(s) de données · en-tête {rows[0] if rows else '(vide)'}")
             except StorageError as exc:
                 errors.append(f"✘ {exc}")
         if errors:
-            return "error", "\n".join(lines + errors), "Corrigez l'en-tête de l'onglet (colonnes exactes : " + "; ".join(f"{k}={v}" for k, v in SHEET_SCHEMAS.items()) + ")."
+            return "error", "\n".join(lines + errors), (
+                f"Corrigez l'en-tête de l'onglet (colonnes exactes : {describe_columns(ctx['format'])}).")
+        if ctx["format"] == FORMAT_NEW:
+            problems = sheet_content_problems(sheets)
+            if problems:
+                return "warn", "\n".join(lines + ["", "Saisies à vérifier :"] + [f"• {p}" for p in problems]), (
+                    "La configuration se charge quand même : corrigez ces cellules dans le Sheet (listes séparées par « ; »).")
         return "ok", "\n".join(lines), ""
     add("Lecture et en-têtes des onglets", read_step, needs="chain")
 
@@ -364,9 +455,10 @@ def run_diagnostics(
         from .sources import LocalJsonStore
         store = build_store(secrets, env, local_store or LocalJsonStore(CONFIG_DIR))
         rules, mapping, coll = store.load(DOC_RULES), store.load(DOC_MAPPING), store.load(DOC_COLLECTIONS)
-        scores = store.load(DOC_SCORES).get("scores", [])  # onglet « scores » : records du mini-jeu (vide accepté)
-        return "ok", (
-            f"Chargement complet réussi : {len(rules['brands'])} marque(s), {len(rules['colors'])} couleur(s), "
+        scores = store.load(DOC_SCORES).get("scores", [])  # onglet « Records du jeu » : records du mini-jeu (vide accepté)
+        fmt = getattr(store, "format", None)
+        return "warn" if fmt == FORMAT_OLD else "ok", (
+            f"Chargement complet réussi (format {fmt or 'local'}) : {len(rules['brands'])} marque(s), {len(rules['colors'])} couleur(s), "
             f"{len(rules['product_types'])} type(s), {len(mapping)} mapping(s), {len(coll['allowed'])} collection(s), "
             f"{len(scores)} record(s) du mini-jeu."
         ), ""

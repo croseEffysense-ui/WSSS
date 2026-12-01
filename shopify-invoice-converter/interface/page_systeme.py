@@ -11,6 +11,7 @@ from typing import Optional
 import streamlit as st
 
 from stockage.config import get_store
+from stockage.sources import FORMAT_OLD
 
 from .editeur_config import render_raw_json
 from .etat import (
@@ -52,6 +53,9 @@ def _storage_settings(store_error: Optional[str]) -> None:
         # Ex-bandeau du bas de « Données métier » (doublon du lien ci-dessus), regroupé ici
         st.caption("Les modifications faites dans l'application y sont enregistrées : partagées avec toute l'équipe. "
                    "Les personnes qui modifient le Sheet directement sont prises en compte sous ~30 s (ou via « Recharger »).")
+        if getattr(active, "format", None) == FORMAT_OLD:  # Sheet pas encore migré : lecture seule
+            st.warning("Ce Sheet est encore à l'**ancien format** (brands, product_types, type_mapping…) : l'application le "
+                       "lit, mais n'y enregistre plus la configuration. Faites-le migrer : README « Migrer le Google Sheet ».")
     elif not store_error:
         st.info(f"{active.description}")
         st.caption("Pour partager la config en équipe, connectez un Google Sheet (voir README).")
@@ -82,7 +86,7 @@ def _health_settings() -> None:
         if link:
             page, _ = link
             c_fix.button("Corriger", key=f"health-fix-{n}", on_click=open_health_link, args=(h,), width="stretch",
-                         help=where.get(page, "📚 Google Sheet : onglet settings"))
+                         help=where.get(page, "📚 Google Sheet : onglet Réglages"))
 
 
 def render_system(section: str, store_error: Optional[str]) -> None:

@@ -61,6 +61,7 @@ shopify-invoice-converter/
 ├── stockage/                       # CONFIGURATION ET STOCKAGE
 │   ├── config.py                   # Façade load_json / save_json vers la source active, santé de la config, template
 │   ├── sources.py                  # Sources de config : JSON local / Google Sheets (gspread), conversions onglets ↔ JSON
+│   ├── migration.py                # Migration du Sheet ancien format → format actuel (python -m stockage.migration)
 │   ├── tables_config.py            # Validation et tri des tableaux éditables (listes, tailles, modèles de facture)
 │   ├── fiches_config.py            # Fiches familles / marques / collections : vue sur les documents et décomposition inverse
 │   ├── journal.py                  # Journalisation : console + fichier + tampon mémoire, masquage des secrets
@@ -123,7 +124,7 @@ shopify-invoice-converter/
 
 **`config.py`** — Point unique d'accès à la config : `set_store` / `get_store` (source active, par défaut `LocalJsonStore(CONFIG_DIR)`), `load_json(nom)` / `save_json(nom, données)` qui **délèguent** à la source active ; `load_formats`, `own_identifiers`, `config_health` (points à compléter), `template_columns` (upload > `data/product_template.csv`). Chemins : `CONFIG_DIR`, `LOGO_DIR`.
 
-**`sources.py`** ⚠️ *composant sensible* — Interface unique `ConfigStore` (`load`, `save`, `refresh`, `description`, `url`). `LocalJsonStore` (écriture atomique). `SHEET_SCHEMAS` / `DOC_SHEETS` / `SHEET_OPTIONAL` : onglets du Sheet et colonnes. `sheets_to_doc` / `doc_to_sheets` : conversions **pures** document ↔ onglets (ordre des colonnes libre). `SheetsStore` : cache mémoire à TTL (30 s, une lecture groupée), création et pré-remplissage des onglets manquants, réécriture des seuls onglets modifiés. `GSpreadGateway` : accès réel, chaque étape journalisée, erreurs traduites par `explain_google_error`. `build_store(secrets, env, local)` : choix de la source.
+**`sources.py`** ⚠️ *composant sensible* — Interface unique `ConfigStore` (`load`, `save`, `refresh`, `description`, `url`). `LocalJsonStore` (écriture atomique). `SHEET_COLUMNS` (clé interne → en-tête français) / `SHEET_SCHEMAS` / `SHEET_OPTIONAL` / `DOC_SHEETS` : un onglet par objet ; un onglet peut alimenter plusieurs documents (Types de produits → règles, Type Shopify, collections ; Marques → règles, collections). Listes dans une cellule : « ; ». `LEGACY_*` : ancien format (13 onglets anglais), lu, détecté par `detect_format`, jamais écrit (sauf les records). `sheets_to_doc` / `doc_to_sheets` / `docs_to_sheets` : conversions **pures** document ↔ onglets (ordre des colonnes libre, en-têtes sans casse ni accents, ancien nom anglais accepté). `SheetsStore` : cache mémoire à TTL (30 s, une lecture groupée), `format` détecté, création et pré-remplissage des onglets manquants (jamais dans un Sheet à l'ancien format, alors en lecture seule), réécriture des seuls onglets modifiés (onglets partagés recalculés avec les autres documents relus du cache). `GSpreadGateway` : accès réel, chaque étape journalisée, erreurs traduites par `explain_google_error`. `build_store(secrets, env, local)` : choix de la source.
 
 **`tables_config.py`** — Fonctions pures des tableaux éditables : `validate_size_charts`, `validate_formats`, `validate_templates`, `clean_list`, `text_df`, `sort_section` (« Trier A → Z » ; jamais les familles, dont l'ordre décide de la détection).
 
@@ -131,7 +132,9 @@ shopify-invoice-converter/
 
 **`journal.py`** — `redact()` (clés PEM, `private_key`, jetons, JWT, Authorization), `RingBufferHandler` (2000 dernières lignes, lues par l'interface), `setup_logging()` **idempotent** (console, `logs/converter.log` rotatif, tampon) branché sur les loggers `converter.*`, `urllib3.connectionpool`, `google.auth`, `gspread`. Niveau console : `LOG_LEVEL`.
 
-**`diagnostic.py`** — Localise le premier maillon défaillant (secrets → clé → réseau → jeton → Sheet → onglets → lecture → écriture) : `run_diagnostics`, `inspect_secrets_files` / `secrets_toml_problem` (Streamlit lève la même erreur pour un `secrets.toml` absent ou invalide), `report_text` (rapport partageable, secrets masqués).
+**`diagnostic.py`** — Localise le premier maillon défaillant (secrets → clé → réseau → jeton → Sheet → onglets → lecture → écriture) : `run_diagnostics`, `inspect_secrets_files` / `secrets_toml_problem` (Streamlit lève la même erreur pour un `secrets.toml` absent ou invalide), `report_text` (rapport partageable, secrets masqués). Étape « Format et onglets attendus » (ancien format signalé, anciens onglets ignorés) ; `sheet_content_problems` : saisies à vérifier (collection inconnue ou séparée par une virgule, code en double, type sans mot reconnu, réglage absent).
+
+**`migration.py`** — Migration du Sheet ancien format → format actuel, lancée à la main (`python -m stockage.migration --sheet|--xlsx … [--appliquer] [--annuler]`) : `plan_migration` (rapport, normalisations de même effet, points bloquants : valeur contenant « ; »), `apply_plan` (écriture, relecture comparée, puis archivage « ANCIEN · … », jamais de suppression), `plan_rollback`, `guide_rows` (onglet Guide tiré de `SHEET_COLUMNS`), `XlsxGateway` (simulation sur un export .xlsx). Idempotente.
 
 ### Interface (`interface/`)
 
@@ -210,7 +213,7 @@ Catalogue produits (ou Fournisseurs) → édition → contrôles immédiats (`fi
 ### Bonnes pratiques
 - **Séparation des couches** : aucune règle métier dans `interface/` ; `converter/` et `stockage/` n'importent pas Streamlit. C'est ce qui rend le code testable.
 - **Une seule porte d'entrée pour la config** : tout accès passe par `stockage.config.load_json` / `save_json`. Une nouvelle source = une classe respectant `ConfigStore` + une branche dans `build_store`.
-- **Format de la config** : toute évolution du schéma = `SHEET_SCHEMAS` + `sheets_to_doc` + `doc_to_sheets` + test d'aller-retour ; les données existantes doivent se charger sans migration (champs nouveaux facultatifs).
+- **Format de la config** : toute évolution du schéma = `SHEET_COLUMNS` (+ `_OPTIONAL_KEYS`) + `sheets_to_doc` + `docs_to_sheets` + test d'aller-retour (dont `tests/configuration/test_format_sheet.py` sur la copie anonymisée du vrai Sheet) ; les données existantes doivent se charger sans migration (champs nouveaux facultatifs). Un changement d'onglets = une migration (`stockage/migration.py`) : simulation par défaut, vérification par relecture, archivage sans suppression.
 - **Logs** : `logging.getLogger("converter.<module>")`, jamais `print` ; ne journalisez jamais un secret brut.
 - **Erreurs** : levez `PdfExtractionError` ou `ValueError` avec un message clair ; ne les masquez pas par un `except` silencieux.
 - **Alertes plutôt que silence** : une donnée incertaine va dans `warnings`. Les règles métier interdisent d'inventer SKU, EAN, type, prix ou quantité.
@@ -240,7 +243,7 @@ Catalogue produits (ou Fournisseurs) → édition → contrôles immédiats (`fi
 | `tests/tailles/` | Conversion US/UK → FR, taille dans la désignation |
 | `tests/modeles/` | Formats, versions, grille des modèles et logos, identifiants du fournisseur |
 | `tests/assistant/` | Proposition de modèle, contrôles qualité, résolution des blocages, aperçu et dossier de diagnostic, facture VPM V2 |
-| `tests/configuration/` | Éditeurs de config, santé, stockage JSON / Google Sheets (passerelle simulée), journal et diagnostic |
+| `tests/configuration/` | Éditeurs de config, santé, stockage JSON / Google Sheets (passerelle simulée), format du Sheet et migration (copie anonymisée `tests/fixtures/sheet_ancien_anonymise.json`), journal et diagnostic |
 | `tests/test_factures_reelles.py` | Les vraies factures de « Factures fournisseurs » : lignes, unités, total HT, fournisseur reconnu |
 | `tests/test_golden.py` | **Filet golden** (ci-dessous) |
 | `tests/aides.py` | Outils partagés (lignes synthétiques, config de référence, Google Sheet simulé, factures attendues) |

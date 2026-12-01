@@ -186,21 +186,26 @@ def test_shipped_adidas_and_encore_templates_are_valid():
 
 def test_sheets_template_row_and_old_three_column_sheet():
     from aides import FakeGateway, _local
-    from stockage.sources import SheetsStore
+    from stockage.sources import T_FORMATS, SheetsStore, sheets_to_doc
     gw = FakeGateway()
     store = SheetsStore(gw, seed=_local())
     doc = store.load("supplier_formats.json")
     assert next(f for f in doc["formats"] if f["name"] == "Adidas")["table"]["qty"] == "Quantité Totale"
-    assert gw.sheets["supplier_formats"][0] == ["name", "columns", "notes", "match", "table", "size_system", "size_chart",
-                                                "default_vendor", "default_type", "logo", "size_layout", "sku_prefix",
-                                                "decimal", "total_label", "units_label", "item_layout", "size_pattern",
-                                                "ignore_lines", "page_break_labels", "forced_checks",
-                                                "reference", "version", "version_label", "created", "archived"]
+    assert gw.sheets[T_FORMATS][0] == ["Fournisseur", "Colonnes (ancien modèle)", "Notes", "Identifiant", "En-têtes",
+                                       "Système de tailles", "Tableau de tailles", "Marque par défaut", "Type par défaut",
+                                       "Logo", "Disposition des tailles", "Préfixe SKU", "Séparateur décimal",
+                                       "Libellé du total", "Libellé des unités", "Disposition des articles",
+                                       "Taille dans la désignation", "Lignes ignorées", "Libellés de report de page",
+                                       "Contrôles forcés", "Totaux de référence", "Version", "Libellé de version",
+                                       "Créée le", "Archivée"]
     encore =next(f for f in doc["formats"] if f["name"] == "Encore")
     assert (encore["size_system"], encore["size_chart"]) == ("US", "Chaussures")
-    gw.sheets["supplier_formats"] = [["name", "columns", "notes"], ["Vans", "Qté, Total", ""]]  # Sheet créé avant la mise à jour
+    gw.sheets[T_FORMATS] = [["Fournisseur", "Colonnes (ancien modèle)", "Notes"], ["Vans", "Qté, Total", ""]]  # facultatives absentes
     store.refresh()
     assert store.load("supplier_formats.json") == {"formats": [{"name": "Vans", "columns": ["qty", "total"], "notes": ""}]}
+    # Ancien format, Sheet créé avant les modèles par en-têtes : toujours lu
+    old = {"supplier_formats": [["name", "columns", "notes"], ["Vans", "Qté, Total", ""]]}
+    assert sheets_to_doc("supplier_formats.json", old) == {"formats": [{"name": "Vans", "columns": ["qty", "total"], "notes": ""}]}
 
 
 def test_validate_templates_table():

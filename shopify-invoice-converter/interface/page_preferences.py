@@ -84,7 +84,7 @@ def _cancel_reset() -> None:
 
 
 def _do_reset() -> None:
-    """Remise à zéro confirmée : l'onglet « scores » (ou scores.json) ne garde que son en-tête."""
+    """Remise à zéro confirmée : l'onglet « Records du jeu » (ou scores.json) ne garde que son en-tête."""
     ss.pop("ws_game_confirm_reset", None)
     try:
         save_scores([])

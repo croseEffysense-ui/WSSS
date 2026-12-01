@@ -154,10 +154,10 @@ def test_check_without_text_is_info():
 
 # ----------------------------- Champ logo dans Google Sheets -----------------------------
 def test_sheets_roundtrip_keeps_logo():
-    from stockage.sources import SHEET_OPTIONAL, SheetsStore, doc_to_sheets, sheets_to_doc
+    from stockage.sources import SHEET_OPTIONAL, T_FORMATS, SheetsStore, doc_to_sheets, sheets_to_doc
     from aides import FakeGateway, _local
 
-    assert "logo" in SHEET_OPTIONAL["supplier_formats"]
+    assert "Logo" in SHEET_OPTIONAL[T_FORMATS]
     doc = {"formats": [
         {"name": "Adidas", "table": {"sku": "Numéro d'Article", "qty": "Quantité Totale"}, "match": "FR58085480069",
          "logo": "adidas.webp", "notes": ""},
@@ -165,8 +165,8 @@ def test_sheets_roundtrip_keeps_logo():
         {"name": "Sans logo", "columns": ["qty"], "notes": ""},
     ]}
     sheets = doc_to_sheets("supplier_formats.json", doc)
-    header = sheets["supplier_formats"][0]
-    assert "logo" in header and sheets["supplier_formats"][1][header.index("logo")] == "adidas.webp"
+    header = sheets[T_FORMATS][0]
+    assert "Logo" in header and sheets[T_FORMATS][1][header.index("Logo")] == "adidas.webp"
     assert sheets_to_doc("supplier_formats.json", sheets) == doc
     # Sheet créé avant l'ajout de la colonne : lu sans erreur, sans logo
     old_sheet = {"supplier_formats": [["name", "columns", "notes"], ["Vans", "Qté, Total", ""]]}

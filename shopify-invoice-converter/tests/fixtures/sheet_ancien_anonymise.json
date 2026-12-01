@@ -1,0 +1,2877 @@
+{
+ "_source": "Export du Google Sheet (ancien format), anonymisé : marques, collections, identifiants, pseudos, fournisseurs.",
+ "titles": [
+  "LISEZ-MOI",
+  "brands",
+  "colors",
+  "product_types",
+  "settings",
+  "title_ignore",
+  "type_mapping",
+  "collections_allowed",
+  "collections_by_type",
+  "collections_by_brand",
+  "supplier_formats",
+  "Copie de supplier_formats",
+  "size_conversions",
+  "Copie de GUIDE_ONGLETS",
+  "scores"
+ ],
+ "sheets": {
+  "LISEZ-MOI": [
+   [
+    "Lisez-moi (contenu retiré de la copie anonymisée)"
+   ]
+  ],
+  "brands": [
+   [
+    "brand"
+   ],
+   [
+    "Marque 01"
+   ],
+   [
+    "Marque 02"
+   ],
+   [
+    "Marque 03"
+   ],
+   [
+    "Marque 04"
+   ],
+   [
+    "Marque 05"
+   ],
+   [
+    "Marque 06"
+   ],
+   [
+    "Marque 07"
+   ],
+   [
+    "Marque 08"
+   ],
+   [
+    "Marque 09"
+   ],
+   [
+    "Marque 10"
+   ],
+   [
+    "Marque 11"
+   ],
+   [
+    "Marque 12"
+   ],
+   [
+    "Marque 13"
+   ],
+   [
+    "Marque 14"
+   ],
+   [
+    "Marque 15"
+   ],
+   [
+    "Marque 16"
+   ],
+   [
+    "Marque 17"
+   ],
+   [
+    "Marque 18"
+   ],
+   [
+    "Marque 19"
+   ],
+   [
+    "Marque 20"
+   ],
+   [
+    "Marque 21"
+   ],
+   [
+    "Marque 22"
+   ],
+   [
+    "Marque 23"
+   ],
+   [
+    "Marque 24"
+   ],
+   [
+    "Marque 25"
+   ],
+   [
+    "Marque 26"
+   ],
+   [
+    "Marque 27"
+   ],
+   [
+    "Marque 28"
+   ],
+   [
+    "Marque 29"
+   ],
+   [
+    "Marque 30"
+   ],
+   [
+    "Marque 31"
+   ],
+   [
+    "Marque 32"
+   ],
+   [
+    "Marque 33"
+   ],
+   [
+    "Marque 34"
+   ],
+   [
+    "Marque 35"
+   ],
+   [
+    "Marque 36"
+   ],
+   [
+    "Marque 37"
+   ],
+   [
+    "Marque 38"
+   ],
+   [
+    "Marque 39"
+   ],
+   [
+    "Marque 40"
+   ],
+   [
+    "Marque 41"
+   ],
+   [
+    "Marque 42"
+   ],
+   [
+    "Marque 43"
+   ],
+   [
+    "Marque 44"
+   ],
+   [
+    "Marque 45"
+   ],
+   [
+    "Marque 46"
+   ],
+   [
+    "Marque 47"
+   ],
+   [
+    "Marque 48"
+   ],
+   [
+    "Marque 49"
+   ],
+   [
+    "Marque 50"
+   ],
+   [
+    "Marque 51"
+   ],
+   [
+    "Marque 52"
+   ],
+   [
+    "Marque 53"
+   ],
+   [
+    "Marque 54"
+   ],
+   [
+    "Marque 55"
+   ],
+   [
+    "Marque 56"
+   ],
+   [
+    "Marque 57"
+   ],
+   [
+    "Marque 58"
+   ],
+   [
+    "Marque 59"
+   ],
+   [
+    "Marque 60"
+   ],
+   [
+    "Marque 61"
+   ],
+   [
+    "Marque 62"
+   ],
+   [
+    "Marque 63"
+   ],
+   [
+    "Marque 64"
+   ],
+   [
+    "Marque 65"
+   ],
+   [
+    "Marque 66"
+   ],
+   [
+    "Marque 67"
+   ],
+   [
+    "Marque 68"
+   ],
+   [
+    "Marque 69"
+   ],
+   [
+    "Marque 70"
+   ],
+   [
+    "Marque 71"
+   ],
+   [
+    "Marque 72"
+   ],
+   [
+    "Marque 73"
+   ],
+   [
+    "Marque 74"
+   ],
+   [
+    "Marque 75"
+   ],
+   [
+    "Marque 76"
+   ],
+   [
+    "Marque 77"
+   ],
+   [
+    "Marque 78"
+   ],
+   [
+    "Marque 79"
+   ],
+   [
+    "Marque 80"
+   ],
+   [
+    "Marque 81"
+   ],
+   [
+    "Marque 82"
+   ],
+   [
+    "Marque 83"
+   ],
+   [
+    "Marque 84"
+   ]
+  ],
+  "colors": [
+   [
+    "color"
+   ],
+   [
+    "Black"
+   ],
+   [
+    "White"
+   ],
+   [
+    "Red"
+   ],
+   [
+    "Blue"
+   ],
+   [
+    "Navy"
+   ],
+   [
+    "Green"
+   ],
+   [
+    "Yellow"
+   ],
+   [
+    "Grey"
+   ],
+   [
+    "Gray"
+   ],
+   [
+    "Brown"
+   ],
+   [
+    "Orange"
+   ],
+   [
+    "Purple"
+   ],
+   [
+    "Pink"
+   ],
+   [
+    "Beige"
+   ],
+   [
+    "Cream"
+   ],
+   [
+    "Olive"
+   ],
+   [
+    "Noir"
+   ],
+   [
+    "Blanc"
+   ],
+   [
+    "Rouge"
+   ],
+   [
+    "Bleu"
+   ],
+   [
+    "Vert"
+   ],
+   [
+    "Jaune"
+   ],
+   [
+    "Gris"
+   ],
+   [
+    "Marron"
+   ],
+   [
+    "Rose"
+   ],
+   [
+    "Violet"
+   ],
+   [
+    "Natural"
+   ],
+   [
+    "Charcoal"
+   ],
+   [
+    "Khaki"
+   ],
+   [
+    "Burgundy"
+   ],
+   [
+    "Camo"
+   ],
+   [
+    "Cherry"
+   ],
+   [
+    "Dark Cherry"
+   ],
+   [
+    "Sky Multi"
+   ],
+   [
+    "Black Dirty Wash"
+   ],
+   [
+    "Moon Rock"
+   ],
+   [
+    "Heritage Blue"
+   ],
+   [
+    "Storm Grey"
+   ],
+   [
+    "Mist"
+   ]
+  ],
+  "product_types": [
+   [
+    "keywords",
+    "type_key",
+    "kind",
+    "label",
+    "size_chart"
+   ],
+   [
+    "fingerboard, finger skate, tech deck",
+    "finger_skate",
+    "other",
+    "Finger Skate"
+   ],
+   [
+    "complete skateboard, skateboard complet, complete",
+    "complete",
+    "other",
+    "Complete"
+   ],
+   [
+    "deck, board, planche",
+    "deck",
+    "deck",
+    "Board"
+   ],
+   [
+    "wheels, wheel, roues, roue",
+    "wheels",
+    "wheel",
+    "Wheels"
+   ],
+   [
+    "trucks, truck",
+    "trucks",
+    "other",
+    "Trucks"
+   ],
+   [
+    "bearings, bearing, roulements",
+    "bearings",
+    "other",
+    "Bearings"
+   ],
+   [
+    "hardware, hardware, screws, bolts, visserie",
+    "hardware",
+    "other",
+    "Hardware"
+   ],
+   [
+    "griptape, grip tape, grip",
+    "grip",
+    "other",
+    "Grip"
+   ],
+   [
+    "wax",
+    "wax",
+    "other",
+    "Wax"
+   ],
+   [
+    "skate tool, tool",
+    "tool",
+    "other",
+    "Tool"
+   ],
+   [
+    "zip hoodie, zip hood, zip-up hoodie, zip up hoodie",
+    "zip_hoodie",
+    "apparel",
+    "Zip Hood",
+    "Vêtements"
+   ],
+   [
+    "full zip, fullzip",
+    "full_zip",
+    "apparel",
+    "Full Zip",
+    "Vêtements"
+   ],
+   [
+    "hoodie, hooded, hood",
+    "hoodie",
+    "apparel",
+    "Hoodie",
+    "Vêtements"
+   ],
+   [
+    "crewneck, crew neck",
+    "crewneck",
+    "apparel",
+    "Crewneck",
+    "Vêtements"
+   ],
+   [
+    "sweatshirt, sweat",
+    "sweatshirt",
+    "apparel",
+    "Sweatshirt",
+    "Vêtements"
+   ],
+   [
+    "sweater, pullover, pull",
+    "sweater",
+    "apparel",
+    "Sweater",
+    "Vêtements"
+   ],
+   [
+    "knit, cardigan",
+    "knit",
+    "apparel",
+    "Knit",
+    "Vêtements"
+   ],
+   [
+    "tank top, tank, debardeur, débardeur",
+    "tank_top",
+    "apparel",
+    "Tank Top",
+    "Vêtements"
+   ],
+   [
+    "t-shirt, tshirt, t shirt, tee, longsleeve",
+    "tee",
+    "apparel",
+    "T-Shirt",
+    "Vêtements"
+   ],
+   [
+    "polo",
+    "polo",
+    "apparel",
+    "Polo",
+    "Vêtements"
+   ],
+   [
+    "jersey",
+    "jersey",
+    "apparel",
+    "Jersey",
+    "Vêtements"
+   ],
+   [
+    "woven shirt, overshirt, shirt, chemise",
+    "shirt",
+    "apparel",
+    "Chemise",
+    "Vêtements"
+   ],
+   [
+    "coach jacket, jacket, veste, windbreaker, parka, puffer",
+    "jacket",
+    "apparel",
+    "Jacket",
+    "Vêtements"
+   ],
+   [
+    "vest, gilet",
+    "vest",
+    "apparel",
+    "Vest",
+    "Vêtements"
+   ],
+   [
+    "bib overall, overalls, overall, jumpsuit, salopette",
+    "overall",
+    "apparel",
+    "Overall",
+    "Pantalons"
+   ],
+   [
+    "cargo pants, cargo pant, cargo",
+    "cargo_pants",
+    "apparel",
+    "Cargo Pants",
+    "Pantalons"
+   ],
+   [
+    "chinos, chino",
+    "chino",
+    "apparel",
+    "Chino",
+    "Pantalons"
+   ],
+   [
+    "sweatpants, sweatpant, joggers, jogger, jogging, track pant",
+    "jogging",
+    "apparel",
+    "Jogging",
+    "Pantalons"
+   ],
+   [
+    "swimsuit, swim short, boardshort, maillot",
+    "swimsuit",
+    "apparel",
+    "Swim",
+    "Pantalons"
+   ],
+   [
+    "pants, pant, pantalon, trousers, jeans, jean, denim",
+    "pants",
+    "apparel",
+    "Pants",
+    "Pantalons"
+   ],
+   [
+    "shorts, short",
+    "shorts",
+    "apparel",
+    "Shorts",
+    "Pantalons"
+   ],
+   [
+    "skirt, jupe",
+    "skirt",
+    "apparel",
+    "Skirt",
+    "Vêtements"
+   ],
+   [
+    "pyjamas, pyjama, pajamas",
+    "pyjamas",
+    "apparel",
+    "Pyjama",
+    "Vêtements"
+   ],
+   [
+    "underwear, boxers, boxer, calecon, caleçon",
+    "underwear",
+    "apparel",
+    "Boxer",
+    "Vêtements"
+   ],
+   [
+    "bralette, brassiere, brassière, bra",
+    "bra",
+    "apparel",
+    "Bra",
+    "Vêtements"
+   ],
+   [
+    "socks, sock, chaussettes, chaussette",
+    "socks",
+    "other",
+    "Socks"
+   ],
+   [
+    "slides, slide, claquettes, claquette, flip flops, sandals",
+    "slides",
+    "other",
+    "Slides",
+    "Chaussures Homme"
+   ],
+   [
+    "shoes, shoe, sneakers, sneaker, chaussures, chaussure, baskets, +authentic, +half cab, +chukka, +old skool, +sk8-hi, +slip-on, +stan smith, +samba, +campus, +busenitz, +superstar, +gazelle, +janoski, +kingpin, +comanche, ftww, footwear",
+    "shoes",
+    "other",
+    "Shoes",
+    "Chaussures Homme"
+   ],
+   [
+    "bucket hat, bucket, bob",
+    "bucket_hat",
+    "cap",
+    "Bucket Hat",
+    "Casquettes"
+   ],
+   [
+    "balaclava, cagoule",
+    "balaclava",
+    "other",
+    "Balaclava"
+   ],
+   [
+    "beanie, bonnet, toque",
+    "beanie",
+    "other",
+    "Beanie"
+   ],
+   [
+    "snapback, strapback, 5 panel, 5-panel, 6 panel, trucker, cap, hat, casquette",
+    "cap",
+    "cap",
+    "Cap",
+    "Casquettes"
+   ],
+   [
+    "scarf, echarpe, écharpe",
+    "scarf",
+    "other",
+    "Scarf"
+   ],
+   [
+    "gloves, glove, gants",
+    "gloves",
+    "other",
+    "Gloves"
+   ],
+   [
+    "belt, ceinture",
+    "belt",
+    "other",
+    "Belt"
+   ],
+   [
+    "wallet, porte feuille, portefeuille, cardholder, card holder",
+    "wallet",
+    "other",
+    "Wallet"
+   ],
+   [
+    "backpack, sac a dos, sac à dos",
+    "backpack",
+    "other",
+    "Backpack"
+   ],
+   [
+    "duffle bag, duffle, shoulder bag, hip bag, tote, sacoche, bag",
+    "bag",
+    "other",
+    "Bag"
+   ],
+   [
+    "sunglasses, lunettes",
+    "sunglasses",
+    "other",
+    "Sunglasses"
+   ],
+   [
+    "keychain, key chain, keyring, porte cles, porte-clés",
+    "keychain",
+    "other",
+    "Keychain"
+   ],
+   [
+    "stickers, sticker",
+    "stickers",
+    "other",
+    "Sticker"
+   ],
+   [
+    "patch",
+    "patch",
+    "other",
+    "Patch"
+   ],
+   [
+    "poster",
+    "poster",
+    "other",
+    "Poster"
+   ],
+   [
+    "dvd",
+    "dvd",
+    "other",
+    "DVD"
+   ],
+   [
+    "magazine, zine, mag",
+    "magazine",
+    "other",
+    "Magazine"
+   ],
+   [
+    "book, livre",
+    "book",
+    "other",
+    "Book"
+   ],
+   [
+    "knee pads, elbow pads, pads",
+    "pads",
+    "other",
+    "Pads"
+   ],
+   [
+    "helmet, casque, wrist guard, protection",
+    "protection",
+    "other",
+    "Helmet"
+   ],
+   [
+    "mug, bottle, gourde, tumbler",
+    "mug",
+    "other",
+    "Mug"
+   ],
+   [
+    "blanket, couverture",
+    "blanket",
+    "other",
+    "Blanket"
+   ],
+   [
+    "puzzle",
+    "puzzle",
+    "other",
+    "Puzzle"
+   ],
+   [
+    "card game, playing cards, jeu de cartes",
+    "card_game",
+    "other",
+    "Card Game"
+   ],
+   [
+    "gift card, carte cadeau",
+    "gift_card",
+    "other",
+    "Gift Card"
+   ],
+   [
+    "crop top, top",
+    "top",
+    "apparel",
+    "Top",
+    "Vêtements"
+   ],
+   [
+    "skate accessories, skate accessory",
+    "skate_accessories",
+    "other",
+    "Accessory"
+   ],
+   [
+    "accessories, accessory, accessoire",
+    "accessories",
+    "other",
+    "Accessory"
+   ]
+  ],
+  "settings": [
+   [
+    "key",
+    "value"
+   ],
+   [
+    "sized_numeric_kinds",
+    "apparel"
+   ],
+   [
+    "own_identifiers",
+    "FR00000000000, exemple.test"
+   ]
+  ],
+  "title_ignore": [
+   [
+    "word"
+   ],
+   [
+    "(EU)"
+   ],
+   [
+    "(UK)"
+   ],
+   [
+    "ADULT"
+   ]
+  ],
+  "type_mapping": [
+   [
+    "type_key",
+    "product_type"
+   ],
+   [
+    "finger_skate",
+    "Finger Skate"
+   ],
+   [
+    "complete",
+    "Skateboard Complet"
+   ],
+   [
+    "deck",
+    "Board"
+   ],
+   [
+    "wheels",
+    "Roues"
+   ],
+   [
+    "trucks",
+    "Trucks"
+   ],
+   [
+    "bearings",
+    "Roulements"
+   ],
+   [
+    "hardware",
+    "Visserie"
+   ],
+   [
+    "grip",
+    "Grip"
+   ],
+   [
+    "wax",
+    "Wax"
+   ],
+   [
+    "tool",
+    "Tool"
+   ],
+   [
+    "zip_hoodie",
+    "Zip Hood"
+   ],
+   [
+    "full_zip",
+    "FullZip"
+   ],
+   [
+    "hoodie",
+    "Hoodie"
+   ],
+   [
+    "crewneck",
+    "Crewneck"
+   ],
+   [
+    "sweatshirt",
+    "Sweatshirts"
+   ],
+   [
+    "sweater",
+    "sweater"
+   ],
+   [
+    "knit",
+    "Knit"
+   ],
+   [
+    "tank_top",
+    "Debardeur"
+   ],
+   [
+    "tee",
+    "T-Shirt"
+   ],
+   [
+    "polo",
+    "Polo"
+   ],
+   [
+    "jersey",
+    "Jersey / Polo"
+   ],
+   [
+    "shirt",
+    "Chemises"
+   ],
+   [
+    "jacket",
+    "Jacket"
+   ],
+   [
+    "vest",
+    "Gilet"
+   ],
+   [
+    "overall",
+    "Salopette"
+   ],
+   [
+    "cargo_pants",
+    "Cargo Pants"
+   ],
+   [
+    "chino",
+    "Chino"
+   ],
+   [
+    "jogging",
+    "Jogging"
+   ],
+   [
+    "swimsuit",
+    "Maillot de bain"
+   ],
+   [
+    "pants",
+    "Pantalon"
+   ],
+   [
+    "shorts",
+    "Shorts"
+   ],
+   [
+    "skirt",
+    "Jupe"
+   ],
+   [
+    "pyjamas",
+    "Pyjama"
+   ],
+   [
+    "underwear",
+    "Caleçon"
+   ],
+   [
+    "bra",
+    "Brassiere"
+   ],
+   [
+    "socks",
+    "Chaussette"
+   ],
+   [
+    "slides",
+    "Claquette"
+   ],
+   [
+    "shoes",
+    "Chaussures"
+   ],
+   [
+    "bucket_hat",
+    "Bob"
+   ],
+   [
+    "balaclava",
+    "cagoule"
+   ],
+   [
+    "beanie",
+    "Bonnets"
+   ],
+   [
+    "cap",
+    "Casquettes"
+   ],
+   [
+    "scarf",
+    "Écharpe"
+   ],
+   [
+    "gloves",
+    "Gants"
+   ],
+   [
+    "belt",
+    "Ceintures"
+   ],
+   [
+    "wallet",
+    "Porte Feuille"
+   ],
+   [
+    "backpack",
+    "Sac à dos"
+   ],
+   [
+    "bag",
+    "Bag"
+   ],
+   [
+    "sunglasses",
+    "Lunettes de Soleil"
+   ],
+   [
+    "keychain",
+    "Porte-Clés"
+   ],
+   [
+    "stickers",
+    "Stickers"
+   ],
+   [
+    "patch",
+    "Patch"
+   ],
+   [
+    "poster",
+    "Poster"
+   ],
+   [
+    "dvd",
+    "DVD"
+   ],
+   [
+    "magazine",
+    "Magazine"
+   ],
+   [
+    "book",
+    "Livre"
+   ],
+   [
+    "pads",
+    "Pads"
+   ],
+   [
+    "protection",
+    "Protection Skate"
+   ],
+   [
+    "mug",
+    "Mugs & Bottles"
+   ],
+   [
+    "blanket",
+    "Blanket"
+   ],
+   [
+    "puzzle",
+    "Puzzle"
+   ],
+   [
+    "card_game",
+    "Jeu De Carte"
+   ],
+   [
+    "gift_card",
+    "Cartes-cadeaux"
+   ],
+   [
+    "top",
+    "Top"
+   ],
+   [
+    "skate_accessories",
+    "Accessoires Skate"
+   ],
+   [
+    "accessories",
+    "Accessoires divers"
+   ]
+  ],
+  "collections_allowed": [
+   [
+    "collection"
+   ],
+   [
+    "Collection 001"
+   ],
+   [
+    "Collection 002"
+   ],
+   [
+    "Collection 003"
+   ],
+   [
+    "Collection 004"
+   ],
+   [
+    "Collection 005"
+   ],
+   [
+    "Collection 006"
+   ],
+   [
+    "Collection 007"
+   ],
+   [
+    "Collection 008"
+   ],
+   [
+    "Collection 009"
+   ],
+   [
+    "Collection 010"
+   ],
+   [
+    "Collection 011"
+   ],
+   [
+    "Collection 012"
+   ],
+   [
+    "Collection 013"
+   ],
+   [
+    "Collection 014"
+   ],
+   [
+    "Collection 015"
+   ],
+   [
+    "Collection 016"
+   ],
+   [
+    "Collection 017"
+   ],
+   [
+    "Collection 018"
+   ],
+   [
+    "Collection 019 Été"
+   ],
+   [
+    "Collection 020"
+   ],
+   [
+    "Collection 021"
+   ],
+   [
+    "Collection 022 Été"
+   ],
+   [
+    "Collection 023 Été"
+   ],
+   [
+    "Collection 024 Été"
+   ],
+   [
+    "Collection 025 Été"
+   ],
+   [
+    "Collection 026"
+   ],
+   [
+    "Collection 027 Été"
+   ],
+   [
+    "Collection 028"
+   ],
+   [
+    "Collection 029"
+   ],
+   [
+    "Collection 030"
+   ],
+   [
+    "Collection 031"
+   ],
+   [
+    "Collection 032"
+   ],
+   [
+    "Collection 033"
+   ],
+   [
+    "Collection 034"
+   ],
+   [
+    "Collection 035"
+   ],
+   [
+    "Collection 036"
+   ],
+   [
+    "Collection 037"
+   ],
+   [
+    "Collection 038"
+   ],
+   [
+    "Collection 039"
+   ],
+   [
+    "Collection 040"
+   ],
+   [
+    "Collection 041"
+   ],
+   [
+    "Collection 042"
+   ],
+   [
+    "Collection 043"
+   ],
+   [
+    "Collection 044"
+   ],
+   [
+    "Collection 045"
+   ],
+   [
+    "Collection 046"
+   ],
+   [
+    "Collection 047"
+   ],
+   [
+    "Collection 048"
+   ],
+   [
+    "Collection 049 Été"
+   ],
+   [
+    "Collection 050"
+   ],
+   [
+    "Collection 051"
+   ],
+   [
+    "Collection 052 & Co"
+   ],
+   [
+    "Collection 053"
+   ],
+   [
+    "Collection 054"
+   ],
+   [
+    "Collection 055"
+   ],
+   [
+    "Collection 056"
+   ],
+   [
+    "Collection 057"
+   ],
+   [
+    "Collection 058"
+   ],
+   [
+    "Collection 059"
+   ],
+   [
+    "Collection 060 Été"
+   ],
+   [
+    "Collection 061 Été"
+   ],
+   [
+    "Collection 062"
+   ],
+   [
+    "Collection 063"
+   ],
+   [
+    "Collection 064"
+   ],
+   [
+    "Collection 065"
+   ],
+   [
+    "Collection 066"
+   ],
+   [
+    "Collection 067"
+   ],
+   [
+    "Collection 068"
+   ],
+   [
+    "Collection 069"
+   ],
+   [
+    "Collection 070"
+   ],
+   [
+    "Collection 071"
+   ],
+   [
+    "Collection 072"
+   ],
+   [
+    "Collection 073"
+   ],
+   [
+    "Collection 074"
+   ],
+   [
+    "Collection 075"
+   ],
+   [
+    "Collection 076"
+   ],
+   [
+    "Collection 077"
+   ],
+   [
+    "Collection 078"
+   ],
+   [
+    "Collection 079"
+   ],
+   [
+    "Collection 080"
+   ],
+   [
+    "Collection 081"
+   ],
+   [
+    "Collection 082"
+   ],
+   [
+    "Collection 083 Été"
+   ],
+   [
+    "Collection 084"
+   ],
+   [
+    "Collection 085"
+   ],
+   [
+    "Collection 086"
+   ],
+   [
+    "Collection 087 Été"
+   ],
+   [
+    "Collection 088"
+   ],
+   [
+    "Collection 089"
+   ],
+   [
+    "Collection 090"
+   ],
+   [
+    "Collection 091"
+   ],
+   [
+    "Collection 092"
+   ],
+   [
+    "Collection 093"
+   ],
+   [
+    "Collection 094"
+   ],
+   [
+    "Collection 095"
+   ],
+   [
+    "Collection 096 & Co"
+   ],
+   [
+    "Collection 097"
+   ],
+   [
+    "Collection 098"
+   ],
+   [
+    "Collection 099 & Co"
+   ],
+   [
+    "Collection 100"
+   ],
+   [
+    "Collection 101"
+   ],
+   [
+    "Collection 102"
+   ],
+   [
+    "Collection 103"
+   ],
+   [
+    "Collection 104"
+   ],
+   [
+    "Collection 105"
+   ],
+   [
+    "Collection 106"
+   ],
+   [
+    "Collection 107"
+   ],
+   [
+    "Collection 108"
+   ],
+   [
+    "Collection 109"
+   ],
+   [
+    "Collection 110"
+   ],
+   [
+    "Collection 111 & Co"
+   ],
+   [
+    "Collection 112 | Série"
+   ],
+   [
+    "Collection 113"
+   ],
+   [
+    "Collection 114"
+   ],
+   [
+    "Collection 115 Été"
+   ],
+   [
+    "Collection 116 Été"
+   ],
+   [
+    "Collection 117"
+   ],
+   [
+    "Collection 118"
+   ],
+   [
+    "Collection 119"
+   ],
+   [
+    "Collection 120"
+   ],
+   [
+    "Collection 121"
+   ],
+   [
+    "Collection 122"
+   ],
+   [
+    "Collection 123"
+   ],
+   [
+    "Collection 124"
+   ],
+   [
+    "Collection 125"
+   ],
+   [
+    "Collection 126"
+   ],
+   [
+    "Collection 127"
+   ],
+   [
+    "Collection 128"
+   ],
+   [
+    "Collection 129"
+   ],
+   [
+    "Collection 130"
+   ],
+   [
+    "Collection 131"
+   ],
+   [
+    "Collection 132 Été"
+   ],
+   [
+    "Collection 133"
+   ],
+   [
+    "Collection 134"
+   ],
+   [
+    "Collection 135"
+   ],
+   [
+    "Collection 136"
+   ],
+   [
+    "Collection 137"
+   ],
+   [
+    "Collection 138"
+   ],
+   [
+    "Collection 139"
+   ],
+   [
+    "Collection 140"
+   ],
+   [
+    "Collection 141"
+   ],
+   [
+    "Collection 142"
+   ],
+   [
+    "Collection 143"
+   ],
+   [
+    "Collection 144"
+   ],
+   [
+    "Collection 145"
+   ],
+   [
+    "Collection 146"
+   ],
+   [
+    "Collection 147"
+   ],
+   [
+    "Collection 148"
+   ],
+   [
+    "Collection 149"
+   ],
+   [
+    "Collection 150"
+   ],
+   [
+    "Collection 151"
+   ],
+   [
+    "Collection 152"
+   ],
+   [
+    "Collection 153"
+   ],
+   [
+    "Collection 154"
+   ],
+   [
+    "Collection 155"
+   ],
+   [
+    "Collection 156"
+   ],
+   [
+    "Collection 157 Été"
+   ],
+   [
+    "Collection 158"
+   ],
+   [
+    "Collection 159"
+   ],
+   [
+    "Collection 160"
+   ],
+   [
+    "Collection 161"
+   ],
+   [
+    "Collection 162 Été"
+   ],
+   [
+    "Collection 163"
+   ],
+   [
+    "Collection 164"
+   ],
+   [
+    "Collection 165"
+   ],
+   [
+    "Collection 166"
+   ],
+   [
+    "Collection 167"
+   ],
+   [
+    "Collection 168"
+   ],
+   [
+    "Collection 169"
+   ],
+   [
+    "Collection 170"
+   ],
+   [
+    "Collection 171"
+   ],
+   [
+    "Collection 172"
+   ],
+   [
+    "Collection 173"
+   ],
+   [
+    "Collection 174"
+   ],
+   [
+    "Collection 175 Été"
+   ],
+   [
+    "Collection 176"
+   ],
+   [
+    "Collection 177"
+   ],
+   [
+    "Collection 178"
+   ],
+   [
+    "Collection 179"
+   ],
+   [
+    "Collection 180"
+   ],
+   [
+    "Collection 181"
+   ]
+  ],
+  "collections_by_type": [
+   [
+    "type_key",
+    "collection"
+   ],
+   [
+    "finger_skate",
+    "Collection 071"
+   ],
+   [
+    "complete",
+    "Collection 168"
+   ],
+   [
+    "complete",
+    "Collection 169"
+   ],
+   [
+    "deck",
+    "Collection 169"
+   ],
+   [
+    "wheels",
+    "Collection 155"
+   ],
+   [
+    "trucks",
+    "Collection 103"
+   ],
+   [
+    "bearings",
+    "Collection 156"
+   ],
+   [
+    "hardware",
+    "Collection 103"
+   ],
+   [
+    "grip",
+    "Collection 077"
+   ],
+   [
+    "wax",
+    "Collection 003"
+   ],
+   [
+    "tool",
+    "Collection 003"
+   ],
+   [
+    "zip_hoodie",
+    "Collection 086"
+   ],
+   [
+    "full_zip",
+    "Collection 179"
+   ],
+   [
+    "hoodie",
+    "Collection 086"
+   ],
+   [
+    "crewneck",
+    "Collection 179"
+   ],
+   [
+    "sweatshirt",
+    "Collection 179"
+   ],
+   [
+    "sweater",
+    "Collection 179"
+   ],
+   [
+    "tank_top",
+    "Collection 180"
+   ],
+   [
+    "tee",
+    "Collection 180"
+   ],
+   [
+    "polo",
+    "Collection 096 & Co"
+   ],
+   [
+    "jersey",
+    "Collection 096 & Co"
+   ],
+   [
+    "shirt",
+    "Collection 044"
+   ],
+   [
+    "jacket",
+    "Collection 091"
+   ],
+   [
+    "vest",
+    "Collection 091"
+   ],
+   [
+    "overall",
+    "Collection 126"
+   ],
+   [
+    "cargo_pants",
+    "Collection 029"
+   ],
+   [
+    "cargo_pants",
+    "Collection 126"
+   ],
+   [
+    "chino",
+    "Collection 045"
+   ],
+   [
+    "chino",
+    "Collection 126"
+   ],
+   [
+    "jogging",
+    "Collection 097"
+   ],
+   [
+    "pants",
+    "Collection 126"
+   ],
+   [
+    "shorts",
+    "Collection 165"
+   ],
+   [
+    "underwear",
+    "Collection 027 Été"
+   ],
+   [
+    "bra",
+    "Collection 019 Été"
+   ],
+   [
+    "socks",
+    "Collection 034"
+   ],
+   [
+    "shoes",
+    "Collection 043"
+   ],
+   [
+    "bucket_hat",
+    "Collection 016"
+   ],
+   [
+    "balaclava",
+    "Collection 026"
+   ],
+   [
+    "beanie",
+    "Collection 018"
+   ],
+   [
+    "cap",
+    "Collection 032"
+   ],
+   [
+    "scarf",
+    "Collection 061 Été"
+   ],
+   [
+    "gloves",
+    "Collection 074"
+   ],
+   [
+    "belt",
+    "Collection 033"
+   ],
+   [
+    "wallet",
+    "Collection 133"
+   ],
+   [
+    "backpack",
+    "Collection 157 Été"
+   ],
+   [
+    "bag",
+    "Collection 158"
+   ],
+   [
+    "sunglasses",
+    "Collection 107"
+   ],
+   [
+    "keychain",
+    "Collection 132 Été"
+   ],
+   [
+    "poster",
+    "Collection 134"
+   ],
+   [
+    "magazine",
+    "Collection 108"
+   ],
+   [
+    "book",
+    "Collection 106"
+   ],
+   [
+    "pads",
+    "Collection 147"
+   ],
+   [
+    "protection",
+    "Collection 031"
+   ],
+   [
+    "mug",
+    "Collection 111 & Co"
+   ],
+   [
+    "blanket",
+    "Collection 052 & Co"
+   ],
+   [
+    "puzzle",
+    "Collection 149"
+   ],
+   [
+    "skate_accessories",
+    "Collection 003"
+   ],
+   [
+    "accessories",
+    "Collection 002"
+   ]
+  ],
+  "collections_by_brand": [
+   [
+    "brand",
+    "collection"
+   ],
+   [
+    "Marque 01",
+    "Collection 005"
+   ],
+   [
+    "Marque 02",
+    "Collection 008"
+   ],
+   [
+    "Marque 03",
+    "Collection 009"
+   ],
+   [
+    "Marque 04",
+    "Collection 010"
+   ],
+   [
+    "Marque 05",
+    "Collection 012"
+   ],
+   [
+    "Marque 06",
+    "Collection 015"
+   ],
+   [
+    "Marque 07",
+    "Collection 017"
+   ],
+   [
+    "Marque 08",
+    "Collection 020"
+   ],
+   [
+    "Marque 09",
+    "Collection 021"
+   ],
+   [
+    "Marque 10",
+    "Collection 030"
+   ],
+   [
+    "Marque 13",
+    "Collection 048"
+   ],
+   [
+    "Marque 14",
+    "Collection 049 Été"
+   ],
+   [
+    "Marque 12",
+    "Collection 047"
+   ],
+   [
+    "Marque 15",
+    "Collection 051"
+   ],
+   [
+    "Marque 17",
+    "Collection 053"
+   ],
+   [
+    "Marque 19",
+    "Collection 054"
+   ],
+   [
+    "Marque 20",
+    "Collection 055"
+   ],
+   [
+    "Marque 21",
+    "Collection 056"
+   ],
+   [
+    "Marque 22",
+    "Collection 057"
+   ],
+   [
+    "Marque 23",
+    "Collection 058"
+   ],
+   [
+    "Marque 25",
+    "Collection 062"
+   ],
+   [
+    "Marque 26",
+    "Collection 063"
+   ],
+   [
+    "Marque 29",
+    "Collection 064"
+   ],
+   [
+    "Marque 30",
+    "Collection 065"
+   ],
+   [
+    "Marque 31",
+    "Collection 068"
+   ],
+   [
+    "Marque 32",
+    "Collection 073"
+   ],
+   [
+    "Marque 33",
+    "Collection 075"
+   ],
+   [
+    "Marque 34",
+    "Collection 076"
+   ],
+   [
+    "Marque 35",
+    "Collection 078"
+   ],
+   [
+    "Marque 36",
+    "Collection 079"
+   ],
+   [
+    "Marque 38",
+    "Collection 081"
+   ],
+   [
+    "Marque 39",
+    "Collection 082"
+   ],
+   [
+    "Marque 42",
+    "Collection 083 Été"
+   ],
+   [
+    "Marque 40",
+    "Collection 084"
+   ],
+   [
+    "Marque 41",
+    "Collection 085"
+   ],
+   [
+    "Marque 43",
+    "Collection 088"
+   ],
+   [
+    "Marque 44",
+    "Collection 090"
+   ],
+   [
+    "Marque 45",
+    "Collection 092"
+   ],
+   [
+    "Marque 46",
+    "Collection 093"
+   ],
+   [
+    "Marque 47",
+    "Collection 094"
+   ],
+   [
+    "Marque 48",
+    "Collection 098"
+   ],
+   [
+    "Marque 49",
+    "Collection 101"
+   ],
+   [
+    "Marque 50",
+    "Collection 102"
+   ],
+   [
+    "Marque 51",
+    "Collection 105"
+   ],
+   [
+    "Marque 52",
+    "Collection 109"
+   ],
+   [
+    "Marque 53",
+    "Collection 113"
+   ],
+   [
+    "Marque 54",
+    "Collection 117"
+   ],
+   [
+    "Marque 55",
+    "Collection 118"
+   ],
+   [
+    "Marque 56",
+    "Collection 120"
+   ],
+   [
+    "Marque 57",
+    "Collection 121"
+   ],
+   [
+    "Marque 58",
+    "Collection 124"
+   ],
+   [
+    "Marque 59",
+    "Collection 125"
+   ],
+   [
+    "Marque 60",
+    "Collection 127"
+   ],
+   [
+    "Marque 61",
+    "Collection 128"
+   ],
+   [
+    "Marque 62",
+    "Collection 129"
+   ],
+   [
+    "Marque 63",
+    "Collection 130"
+   ],
+   [
+    "Marque 64",
+    "Collection 131"
+   ],
+   [
+    "Marque 65",
+    "Collection 135"
+   ],
+   [
+    "Marque 66",
+    "Collection 136"
+   ],
+   [
+    "Marque 67",
+    "Collection 148"
+   ],
+   [
+    "Marque 68",
+    "Collection 150"
+   ],
+   [
+    "Marque 69",
+    "Collection 152"
+   ],
+   [
+    "Marque 70",
+    "Collection 153"
+   ],
+   [
+    "Marque 71",
+    "Collection 154"
+   ],
+   [
+    "Marque 72",
+    "Collection 159"
+   ],
+   [
+    "Marque 73",
+    "Collection 160"
+   ],
+   [
+    "Marque 74",
+    "Collection 166"
+   ],
+   [
+    "Marque 75",
+    "Collection 176"
+   ],
+   [
+    "Marque 76",
+    "Collection 177"
+   ],
+   [
+    "Marque 77",
+    "Collection 178"
+   ]
+  ],
+  "supplier_formats": [
+   [
+    "name",
+    "columns",
+    "notes",
+    "match",
+    "table",
+    "size_system",
+    "size_chart",
+    "default_vendor",
+    "default_type",
+    "logo",
+    "size_layout",
+    "sku_prefix",
+    "decimal",
+    "total_label",
+    "units_label",
+    "item_layout",
+    "size_pattern",
+    "ignore_lines",
+    "page_break_labels",
+    "forced_checks",
+    "reference",
+    "version",
+    "version_label",
+    "created",
+    "archived"
+   ],
+   [
+    "Fournisseur 1",
+    "",
+    "note",
+    "FR00000000001",
+    "SKU / Référence = Numéro d'Article ; Description = Description de l'Article ; Qté = Quantité Totale ; Tailles / Quantités = Taille / Quantité ; PU HT (brut) = Prix Catalogue ; PU Net = Prix Net ; Total = Montant Net",
+    "",
+    "",
+    "Marque 01",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "Montant total HT",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "lignes = 6 ; unités = 7 ; total = 322.34",
+    "",
+    "",
+    "2026-12-01"
+   ],
+   [
+    "Fournisseur 2",
+    "",
+    "note",
+    "FR00000000002",
+    "SKU / Référence = No. Article ; Couleur = Couleur ; Description = Désignation ; Qté = Quantité ; PU HT (brut) = Prix ; Total = Total",
+    "",
+    "",
+    "Marque 10",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "Total EUR",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "lignes = 8 ; unités = 13 ; total = 430.34",
+    "",
+    "",
+    "2026-12-01"
+   ]
+  ],
+  "Copie de supplier_formats": [
+   [
+    "name",
+    "columns",
+    "notes",
+    "match",
+    "table",
+    "size_system",
+    "size_chart",
+    "default_vendor",
+    "default_type",
+    "logo",
+    "size_layout",
+    "sku_prefix",
+    "decimal",
+    "total_label",
+    "units_label",
+    "item_layout",
+    "ignore_lines",
+    "page_break_labels",
+    "reference",
+    "version",
+    "version_label",
+    "created",
+    "archived"
+   ],
+   [
+    "Fournisseur 1",
+    "",
+    "note",
+    "FR00000000001",
+    "SKU / Référence = Numéro d'Article ; Description = Description de l'Article ; Qté = Quantité Totale ; PU HT (brut) = Prix Catalogue ; PU Net = Prix Net ; Total = Montant Net ; Tailles / Quantités = Taille / Quantité",
+    "",
+    "",
+    "Marque 01",
+    "shoes"
+   ],
+   [
+    "Fournisseur 2",
+    "",
+    "note",
+    "FR00000000002",
+    "SKU / Référence = Style-Code ; Description = Produit + Couleur ; PU HT (brut) = Prix HA ht ; Prix public TTC = PPC ttc",
+    "US",
+    "Chaussures",
+    "Marque 22",
+    "shoes"
+   ],
+   [
+    "Fournisseur 3",
+    "",
+    "note",
+    "FR00000000003",
+    "SKU / Référence = No. Article ; Description = Désignation ; Qté = Quantité ; PU HT (brut) = Prix ; Total = Total",
+    "",
+    "",
+    "Marque 10"
+   ],
+   [
+    "Fournisseur 4",
+    "",
+    "note",
+    "FR00000000004",
+    "SKU / Référence = Article ; Description = Description/Reférenc- ; Qté = Quantité ; PU HT (brut) = Prix/pc. ; PU Net = Prix/pc. net ; Total = Mont charg. incl. TVA",
+    "",
+    "",
+    "Marque 82",
+    "shoes"
+   ],
+   [
+    "Fournisseur 5",
+    "",
+    "note",
+    "FR00000000005",
+    "Description = Product / Service ; Qté = Quantity ; PU HT (brut) = Price ; Total = Total",
+    "",
+    "",
+    "",
+    "shoes"
+   ],
+   [
+    "Fournisseur 6",
+    "",
+    "note",
+    "FR00000000006",
+    "SKU / Référence = Code ; Description = Description ; Qté = Qty ; PU HT (brut) = Price ; Total = Total"
+   ],
+   [
+    "Fournisseur 7",
+    "",
+    "note",
+    "FR00000000007",
+    "SKU / Référence = Réf. ; Description = Désignation ; Qté = Qté liv ; PU Net = Prix Net ; Total = Montant HT"
+   ]
+  ],
+  "size_conversions": [
+   [
+    "chart",
+    "system",
+    "from",
+    "to"
+   ],
+   [
+    "Casquettes",
+    "US",
+    "6 7/8",
+    "55"
+   ],
+   [
+    "Casquettes",
+    "US",
+    "7",
+    "56"
+   ],
+   [
+    "Casquettes",
+    "US",
+    "7 1/8",
+    "57"
+   ],
+   [
+    "Casquettes",
+    "US",
+    "7 1/4",
+    "58"
+   ],
+   [
+    "Casquettes",
+    "US",
+    "7 3/8",
+    "59"
+   ],
+   [
+    "Casquettes",
+    "US",
+    "7 1/2",
+    "60"
+   ],
+   [
+    "Casquettes",
+    "US",
+    "7 5/8",
+    "61"
+   ],
+   [
+    "Casquettes",
+    "US",
+    "7 3/4",
+    "62"
+   ],
+   [
+    "Casquettes",
+    "US",
+    "7 7/8",
+    "63"
+   ],
+   [
+    "Casquettes",
+    "US",
+    "8",
+    "64"
+   ],
+   [
+    "Chaussures femme",
+    "US",
+    "5",
+    "35"
+   ],
+   [
+    "Chaussures femme",
+    "US",
+    "5,5",
+    "36"
+   ],
+   [
+    "Chaussures femme",
+    "US",
+    "6",
+    "36,5"
+   ],
+   [
+    "Chaussures femme",
+    "US",
+    "6,5",
+    "37"
+   ],
+   [
+    "Chaussures femme",
+    "US",
+    "7",
+    "38"
+   ],
+   [
+    "Chaussures femme",
+    "US",
+    "7,5",
+    "38,5"
+   ],
+   [
+    "Chaussures femme",
+    "US",
+    "8",
+    "39"
+   ],
+   [
+    "Chaussures femme",
+    "US",
+    "8,5",
+    "40"
+   ],
+   [
+    "Chaussures femme",
+    "US",
+    "9",
+    "40,5"
+   ],
+   [
+    "Chaussures femme",
+    "US",
+    "9,5",
+    "41"
+   ],
+   [
+    "Chaussures femme",
+    "US",
+    "10",
+    "42"
+   ],
+   [
+    "Chaussures femme",
+    "US",
+    "10,5",
+    "42,5"
+   ],
+   [
+    "Chaussures femme",
+    "US",
+    "11",
+    "43"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "3,5",
+    "34,5"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "4",
+    "35"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "4,5",
+    "36"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "5",
+    "36,5"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "5,5",
+    "37"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "6",
+    "38"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "6,5",
+    "38,5"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "7",
+    "39"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "7,5",
+    "40"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "8",
+    "40,5"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "8,5",
+    "41"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "9",
+    "42"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "9,5",
+    "42,5"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "10",
+    "43"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "10,5",
+    "44"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "11",
+    "44,5"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "11,5",
+    "45"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "12",
+    "46"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "12,5",
+    "46,5"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "13",
+    "47"
+   ],
+   [
+    "Chaussures Homme",
+    "US",
+    "14",
+    "48"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "26",
+    "36"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "27",
+    "37"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "28",
+    "38"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "29",
+    "39"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "30",
+    "40"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "31",
+    "41"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "32",
+    "42"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "33",
+    "43"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "34",
+    "44"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "35",
+    "45"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "36",
+    "46"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "37",
+    "47"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "38",
+    "48"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "39",
+    "49"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "40",
+    "50"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "41",
+    "51"
+   ],
+   [
+    "Pantalons",
+    "US",
+    "42",
+    "52"
+   ],
+   [
+    "Vêtements",
+    "US",
+    "0",
+    "32"
+   ],
+   [
+    "Vêtements",
+    "US",
+    "2",
+    "34"
+   ],
+   [
+    "Vêtements",
+    "US",
+    "4",
+    "36"
+   ],
+   [
+    "Vêtements",
+    "US",
+    "6",
+    "38"
+   ],
+   [
+    "Vêtements",
+    "US",
+    "8",
+    "40"
+   ],
+   [
+    "Vêtements",
+    "US",
+    "10",
+    "42"
+   ],
+   [
+    "Vêtements",
+    "US",
+    "12",
+    "44"
+   ],
+   [
+    "Vêtements",
+    "US",
+    "14",
+    "46"
+   ],
+   [
+    "Vêtements",
+    "US",
+    "16",
+    "48"
+   ]
+  ],
+  "Copie de GUIDE_ONGLETS": [
+   [
+    "Guide des onglets (contenu retiré de la copie anonymisée)"
+   ]
+  ],
+  "scores": [
+   [
+    "pseudo",
+    "score",
+    "date"
+   ],
+   [
+    "Joueur 1",
+    "32",
+    "2026-12-01 19:16"
+   ],
+   [
+    "Joueur 2",
+    "22",
+    "2026-12-02 00:01"
+   ],
+   [
+    "Joueur 3",
+    "14",
+    "2026-12-02 00:01"
+   ],
+   [
+    "Joueur 4",
+    "13",
+    "2026-12-01 19:17"
+   ],
+   [
+    "Joueur 5",
+    "8",
+    "2026-12-02 00:02"
+   ],
+   [
+    "Joueur 6",
+    "8",
+    "2026-12-02 00:02"
+   ],
+   [
+    "Joueur 7",
+    "7",
+    "2026-12-01 19:16"
+   ],
+   [
+    "Joueur 8",
+    "7",
+    "2026-12-01 19:16"
+   ],
+   [
+    "Joueur 9",
+    "7",
+    "2026-12-01 19:17"
+   ],
+   [
+    "Joueur 10",
+    "7",
+    "2026-12-01 19:17"
+   ]
+  ]
+ }
+}

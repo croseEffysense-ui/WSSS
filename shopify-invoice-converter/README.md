@@ -44,11 +44,11 @@ Les factures **sans colonne Qté** dont les quantités sont dans une grille sous
 
 Un modèle peut aussi désigner une colonne **`Taille (une par ligne)`** (une seule taille par article, jamais lue comme « taille / qté » : `10/12` reste une taille ; exclusive de `Tailles / Quantités`) et une colonne **`Couleur`**. La taille lue est prioritaire sur celle du nom et convertie en FR selon les réglages de tailles du modèle ; la couleur lue est prioritaire sur celle du nom, placée en fin de titre sans doublon (une autre couleur = un autre produit), écrite comme dans la liste `colors` si elle y figure, sinon acceptée telle quelle avec un avertissement. Cellule vide = comportement habituel (taille et couleur cherchées dans le nom).
 
-**Tailles US → FR** : les tailles étrangères sont converties en tailles françaises dans le CSV (Option « Taille »), à l'aide de tableaux de correspondance modifiables dans **🏷️ Catalogue produits → 📏 Tableaux de tailles** (`config/size_conversions.json`, onglet Sheets `size_conversions`). Chaque **famille de produits** désigne son tableau (champ « Tableau de tailles US → FR » de sa fiche : chaussures, pantalons W30 → 40, vêtements, casquettes 7 1/8 → 57…). Un **modèle fournisseur** indique le système de ses factures (`size_system` = US/UK, vide = déjà FR/EU) et un tableau par défaut (`size_chart`) quand le type n'est pas reconnu. À l'étape 2, « Tailles du document » permet de forcer le système. Une taille écrite « US 9 » est toujours convertie ; S, M, L… jamais. Une taille absente du tableau reste inchangée avec une alerte. Les barèmes fournis sont des valeurs courantes, à vérifier pour vos marques.
+**Tailles US → FR** : les tailles étrangères sont converties en tailles françaises dans le CSV (Option « Taille »), à l'aide de tableaux de correspondance modifiables dans **🏷️ Catalogue produits → 📏 Tableaux de tailles** (`config/size_conversions.json`, onglet Sheets « Tailles »). Chaque **famille de produits** désigne son tableau (champ « Tableau de tailles US → FR » de sa fiche : chaussures, pantalons W30 → 40, vêtements, casquettes 7 1/8 → 57…). Un **modèle fournisseur** indique le système de ses factures (`size_system` = US/UK, vide = déjà FR/EU) et un tableau par défaut (`size_chart`) quand le type n'est pas reconnu. À l'étape 2, « Tailles du document » permet de forcer le système. Une taille écrite « US 9 » est toujours convertie ; S, M, L… jamais. Une taille absente du tableau reste inchangée avec une alerte. Les barèmes fournis sont des valeurs courantes, à vérifier pour vos marques.
 
 ## Règles du CSV (prompt « Shopify Product CSV »)
 - **Rien n'est inventé** : sans prix public TTC sur la facture, le prix de vente reste **vide** (le calcul coût × coefficient × TVA n'est fait que si vous l'activez dans Catalogue produits → Prix et colonnes du CSV). SKU et code-barres sont recopiés **à l'identique** ; toutes les tailles d'un produit partagent le même SKU.
-- **Titre** : `Marque Type - Nom - Couleur` (largeur pour les boards, `Dureté - Diamètre` pour les roues). Les mots-clés du type sont retirés du nom, sauf ceux précédés de `+` (noms de modèles : `+stan smith`, `+half cab`) ; les mots de l'onglet « 4b · Mots retirés des titres » (`(EU)`, `ADULT`…) aussi. Les couleurs peuvent faire plusieurs mots (« Black Dirty Wash »).
+- **Titre** : `Marque Type - Nom - Couleur` (largeur pour les boards, `Dureté - Diamètre` pour les roues). Les mots-clés du type sont retirés du nom, sauf ceux précédés de `+` (noms de modèles : `+stan smith`, `+half cab`) ; les « Mots retirés des titres » (onglet « Réglages » du Sheet : `(EU)`, `ADULT`…) aussi. Les couleurs peuvent faire plusieurs mots (« Black Dirty Wash »).
 - **Variantes** : taille (2M → M, S/M gardé, pointures codées M08 → 8), largeur de board au 1/8 de pouce (8.06 → 8, 8.375), dureté + diamètre. Handle et noms d'option répétés sur chaque ligne ; même SKU + même variante = quantités additionnées.
 - **Status** `active`, inventaire suivi (`shopify`, `DENY`, `manual`), poids 0,5 kg (board 1 kg), pas de publication sur la boutique en ligne.
 - **Tags** : `nouveautés` + collections de la famille de produits (sa fiche) + collections de la marque (écran « 🏷️ Marques ») ; seules les collections de « 🛍️ Collections Shopify » sont utilisées.
@@ -58,15 +58,15 @@ Un modèle peut aussi désigner une colonne **`Taille (une par ligne)`** (une se
 Limite : les PDF scannés (images sans texte) demandent un OCR préalable.
 
 ## Formats de factures par fournisseur
-**Modèles par en-têtes** (recommandé) : pour chaque information (SKU / Référence, Description, Qté, PU HT (brut), PU Net, Total, Prix public TTC), on indique l'en-tête de colonne tel qu'il est écrit sur la facture, plus un *identifiant* facultatif. Dans Google Sheets, ils se trouvent dans l'onglet `supplier_formats`, colonnes `match` et `table`, p. ex. `SKU / Référence = Numéro d'Article ; Qté = Quantité Totale ; PU Net = Prix Net`.
+**Modèles par en-têtes** (recommandé) : pour chaque information (SKU / Référence, Description, Qté, PU HT (brut), PU Net, Total, Prix public TTC), on indique l'en-tête de colonne tel qu'il est écrit sur la facture, plus un *identifiant* facultatif. Dans Google Sheets, ils se trouvent dans l'onglet « Modèles de facture », colonnes « Identifiant » et « En-têtes », p. ex. `SKU / Référence = Numéro d'Article ; Qté = Quantité Totale ; PU Net = Prix Net`.
 
 **Colonnes de fin de ligne** : un format décrit les colonnes chiffrées de la fin d'une ligne article, **de gauche à droite** (jusqu'à 5 : Qté, PU HT (brut), PU Net, Total, Prix public TTC ; la Qté est obligatoire).
 
 **« 🚚 Fournisseurs »** (carte de l'accueil, ou bouton de la grille des modèles) : ajoutez une ligne par fournisseur (nom + *Colonne 1…5*), modifiez ou supprimez-en, puis **💾 Enregistrer**. Les formats enregistrés forment la grille des modèles (dans l'ordre de la config) et alimentent la détection automatique.
 
-**Logo** : champ facultatif `logo` de chaque format (colonne `logo` de l'onglet `supplier_formats`) = nom du fichier dans `assets/logos/` (.png, .jpg, .webp). Vide ou absent : le fichier nommé d'après le fournisseur (`Santa Cruz (Shiner)` → `santa-cruz-shiner.jpg`), sinon une pastille avec ses initiales. Les logos sont recadrés automatiquement au même format.
+**Logo** : champ facultatif `logo` de chaque format (colonne « Logo » de l'onglet « Modèles de facture ») = nom du fichier dans `assets/logos/` (.png, .jpg, .webp). Vide ou absent : le fichier nommé d'après le fournisseur (`Santa Cruz (Shiner)` → `santa-cruz-shiner.jpg`), sinon une pastille avec ses initiales. Les logos sont recadrés automatiquement au même format.
 
-**Options avancées d'un modèle** (facultatives ; vide = lecture automatique) — colonnes du même nom dans l'onglet `supplier_formats`, listes séparées par « ; » :
+**Options avancées d'un modèle** (facultatives ; vide = lecture automatique) — colonnes de l'onglet « Modèles de facture » (en-têtes français : « Disposition des tailles », « Lignes ignorées »…, l'ancien nom anglais reste accepté), listes séparées par « ; » :
 - `item_layout` : `stacked` quand chaque article tient sur plusieurs lignes (référence, puis tailles, puis quantités et prix : ex. Obey) ; vide = une ligne par article ;
 - `size_layout` : disposition des tailles, `grid` (grille sous l'article, avec libellés « Taille: / Quantité: » ou sans : « XXS XS S M » puis les quantités alignées), `pairs` (« 40 / 1 » dans une colonne), `column` (une taille par ligne), `none` ;
 - `sku_prefix` : libellé devant la référence dans la désignation (« Art.-Nr. ») ; `table` accepte aussi `SKU / Référence = Article + Couleur` (référence recollée par un tiret) et `Code-barres (EAN) = EAN` ;
@@ -78,9 +78,9 @@ Limite : les PDF scannés (images sans texte) demandent un OCR préalable.
 - Création : « ✏️ Modifier ce modèle avec cette facture », puis à l'écran 6 « Nouvelle version vN » (choix par défaut) avec un libellé facultatif (« factures depuis mars 2026 »). « Corriger la version vN » remplace la version, pour une erreur de lecture. Avec « ➕ Créer un nouveau modèle », un nom déjà enregistré demande le même choix (jamais de remplacement en silence). Marque, type, tailles et logo sont repris de la version précédente.
 - Utilisation : une seule carte par fournisseur sur l'accueil (« (2 versions) »). Sous son nom, « Version du modèle » : **Automatique** par défaut (la version qui lit le mieux la facture ; à égalité, la plus récente), ou une version précise. Une ligne indique la version qui a lu la facture ; si une version imposée lit moins bien qu'une autre, une alerte propose « 🔁 Utiliser la version vN » (sans bloquer). La détection automatique teste aussi toutes les versions.
 - Archivage : « 🗂️ Archiver une version » la masque (accueil, sélecteur, détection) sans la supprimer ; pour la rétablir, « 🚚 Fournisseurs », colonne « Archivée » = non. La suppression définitive se fait dans le Google Sheet.
-- Google Sheets : une ligne par version dans `supplier_formats`, même `name`, colonnes facultatives `version` (vide = 1 ; la plus haute non archivée est la version actuelle), `version_label`, `created` (date de création) et `archived` (`oui`). Deux lignes avec le même nom et le même n° de version sont signalées et la seconde est ignorée.
+- Google Sheets : une ligne par version dans « Modèles de facture », même « Fournisseur », colonnes facultatives « Version » (vide = 1 ; la plus haute non archivée est la version actuelle), « Libellé de version », « Créée le » et « Archivée » (`oui`). Deux lignes avec le même nom et le même n° de version sont signalées et la seconde est ignorée.
 
-Dans Google Sheets : onglet `supplier_formats` (colonnes `name`, `columns`, `notes`) ; `columns` est une liste séparée par des virgules, p. ex. `Qté, PU Net, Total` (variantes acceptées : `qty`, `quantité`, `pu ht`, `prix public`…).
+Dans Google Sheets : onglet « Modèles de facture » (colonnes « Fournisseur », « Colonnes (ancien modèle) », « Notes ») ; la colonne est une liste séparée par des virgules, p. ex. `Qté, PU Net, Total` (variantes acceptées : `qty`, `quantité`, `pu ht`, `prix public`…).
 
 ## Navigation
 L'accueil propose trois entrées, rangées par tâche :
@@ -107,22 +107,43 @@ Par défaut la config vit dans `config/*.json`. Pour la partager en équipe et l
    Alternative sans Streamlit secrets : variables d'environnement `CONFIG_SHEET_ID` et `GOOGLE_SERVICE_ACCOUNT_JSON` (contenu du JSON).
 4. Relancez l'app. Au premier démarrage, les **onglets sont créés et remplis automatiquement** depuis `config/*.json`.
 
+Un onglet par objet manipulé ; **plusieurs valeurs dans une cellule : séparées par « ; »** (jamais une virgule : elle
+apparaît dans des noms de collections et dans les tailles « 3,5 »). L'onglet **Guide** du Sheet détaille chaque onglet.
+
 | Onglet | Colonnes | Rôle |
 |---|---|---|
-| `brands` | `brand` | Marques reconnues |
-| `colors` | `color` | Couleurs reconnues |
-| `product_types` | `keywords`, `type_key`, `kind`, `label` | Règles de détection (mots-clés séparés par des virgules ; `kind` = deck, wheel, apparel, cap, other) |
-| `settings` | `key`, `value` | Réglages (`sized_numeric_kinds`, `own_identifiers`) |
-| `type_mapping` | `type_key`, `product_type` | Association → Product Type Shopify exact |
-| `collections_allowed` | `collection` | Liste blanche |
-| `collections_by_type` | `type_key`, `collection` | Type → collection |
-| `collections_by_brand` | `brand`, `collection` | Marque → collection |
-| `title_ignore` | `word` | Mots retirés des titres |
-| `size_conversions` | `chart`, `system`, `from`, `to` | Tableaux de tailles US/UK → FR |
-| `supplier_formats` | `name`, `columns`, `notes` (+ `match`, `table` pour les modèles par en-têtes, ajoutées automatiquement à l'enregistrement) | Formats de factures par fournisseur |
+| Types de produits | Mot du titre, Code, Mots reconnus, Variantes, Tableau de tailles, Type Shopify, Collections | Un type par ligne, **dans l'ordre de détection** : mots reconnus, variantes (deck, wheel, apparel, cap, other), Type Shopify exact, collections |
+| Marques | Marque, Collections, Cherchée dans les factures | Marques reconnues et leurs collections (« non » : marque fixée par un modèle seulement) |
+| Collections | Collection | Liste fermée des collections Shopify (contrôle des deux onglets précédents) |
+| Couleurs | Couleur | Couleurs reconnues |
+| Réglages | Réglage, Valeur | Mots retirés des titres, Types à tailles numériques, Nos identifiants |
+| Modèles de facture | Fournisseur, Colonnes (ancien modèle), Notes, Identifiant, En-têtes… (25 colonnes) | Un modèle par fournisseur et par version |
+| Tailles | Tableau, Système, Taille d'origine, Taille FR | Tableaux de tailles US/UK → FR |
+| Records du jeu | Pseudo, Score, Date | Records du mini-jeu (rempli par l'application) |
 
-Vous pouvez éditer **dans le Sheet** (nouvelles lignes, suppression, modification ; l'ordre des colonnes est libre, ne renommez pas les en-têtes) **ou dans l'app** (🏷️ Catalogue produits, 🚚 Fournisseurs). L'app relit le Sheet toutes les ~30 s, ou immédiatement via **🔄 Recharger**.
+Vous pouvez éditer **dans le Sheet** (nouvelles lignes, suppression, modification ; l'ordre des colonnes est libre ; les en-têtes sont reconnus sans tenir compte des majuscules ni des accents, ne les renommez pas) **ou dans l'app** (🏷️ Catalogue produits, 🚚 Fournisseurs). L'app relit le Sheet toutes les ~30 s, ou immédiatement via **🔄 Recharger**.
 `CONFIG_BACKEND=json` force le mode local. Si Google Sheets est configuré mais inaccessible, l'app affiche l'erreur et bascule sur les JSON locaux.
+
+## Migrer le Google Sheet (ancien format → format actuel)
+
+Avant décembre 2026, le Sheet comptait 13 onglets en anglais (`brands`, `product_types`, `type_mapping`, `collections_by_type`…).
+L'application lit encore cet **ancien format** (détecté automatiquement) mais n'y enregistre plus la configuration (seuls les
+records du jeu y sont encore écrits) : le diagnostic et la page Système le signalent. La migration se lance à la main :
+
+1. **Déployez d'abord cette version** de l'application (Streamlit Cloud) : une version plus ancienne, face à un Sheet migré, recréerait les anciens onglets depuis `config/*.json`.
+2. **Sauvegardez le Sheet** : Fichier → Créer une copie, **et** Fichier → Télécharger → Microsoft Excel (.xlsx).
+3. **Simulation sur l'export** (rien n'est écrit, l'export n'est jamais modifié) : `.venv\Scripts\python.exe -m stockage.migration --xlsx "export.xlsx"`.
+   Pour voir le résultat : ajoutez `--sortie "export-migre.xlsx" --appliquer` (crée une copie migrée).
+4. **Simulation sur le vrai Sheet** : `.venv\Scripts\python.exe -m stockage.migration --sheet` (mêmes secrets que l'application).
+5. **Migration** : `.venv\Scripts\python.exe -m stockage.migration --sheet --appliquer`. Les nouveaux onglets sont écrits puis relus
+   et comparés aux données d'origine ; seulement alors, les anciens onglets (et LISEZ-MOI, « Copie de … ») sont renommés
+   « ANCIEN · … » — **jamais supprimés** — et l'onglet Guide est écrit. Relancée, la commande ne fait rien.
+6. **Vérification** : application → ⚙️ Préférences → Système → 📚 Base de données Google Sheet → 🔄 Recharger, puis ▶️ Lancer le diagnostic.
+7. **Retour arrière** si besoin : `.venv\Scripts\python.exe -m stockage.migration --sheet --annuler` (simulation) puis avec `--appliquer` :
+   les nouveaux onglets deviennent « REJETÉ · … », les anciens reprennent leur nom. Sinon : Fichier → Historique des versions.
+
+Les onglets « ANCIEN · … » peuvent être supprimés à la main une fois tout vérifié (relisez d'abord « ANCIEN · copie supplier_formats » :
+le rapport de migration indique les modèles qu'elle contient en plus).
 
 ## Dépannage de la connexion Google Sheets
 
@@ -136,7 +157,7 @@ Ouvrez **⚙️ Préférences → Système et dépannage → 📚 Base de donné
 | Réseau / horloge | pare-feu, proxy, VPN, horloge décalée |
 | Jeton OAuth | clé révoquée ou supprimée, horloge |
 | Accès au Sheet | **API Google Sheets non activée** (lien direct fourni), Sheet non partagé avec le compte de service, ID/URL faux, fichier `.xlsx` non converti |
-| Onglets / en-têtes | onglet manquant, colonne renommée |
+| Format et onglets / en-têtes | Sheet à l'ancien format (à migrer), onglet manquant, colonne renommée, collection inconnue ou séparée par une virgule |
 | Droit d'écriture (option) | Sheet partagé en « Lecteur » au lieu d'« Éditeur » |
 
 L'onglet **Journal d'exécution** affiche tous les logs (niveau DEBUG compris, requêtes HTTP incluses). Ils sont aussi écrits dans la console et dans `logs/converter.log`. **Les secrets (clé privée, jetons) sont masqués automatiquement.** Les deux boutons « Télécharger » produisent un rapport/journal que vous pouvez partager sans risque. `LOG_LEVEL=INFO` réduit le bruit de la console.

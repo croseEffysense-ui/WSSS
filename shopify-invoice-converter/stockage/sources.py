@@ -1,8 +1,11 @@
 """Stockage de la configuration : fichiers JSON locaux OU Google Sheets.
 
-Les trois « documents » de config (product_rules.json, product_type_mapping.json, collections.json)
-sont exposés via la même interface `ConfigStore` (load/save/refresh). Avec Google Sheets, chaque
-document est éclaté en onglets-tables faciles à éditer à la main (voir SHEET_SCHEMAS).
+Les « documents » de config (product_rules.json, product_type_mapping.json, collections.json…)
+sont exposés via la même interface `ConfigStore` (load/save/refresh). Avec Google Sheets, la config
+est rangée en onglets-tables faciles à éditer à la main, un par objet manipulé (voir SHEET_COLUMNS) :
+un même onglet peut alimenter plusieurs documents (Types de produits : règles, Type Shopify, collections).
+L'ancien format (un onglet par morceau de document, en-têtes anglais) est encore lu, détecté automatiquement,
+mais n'est plus écrit (migration : stockage/migration.py).
 
 Ce module n'importe NI Streamlit NI le reste du projet (testable isolément) ; `gspread` n'est
 importé que si Google Sheets est réellement configuré.
@@ -16,6 +19,7 @@ import re
 import tempfile
 import threading
 import time
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -25,7 +29,7 @@ from converter.formats import (
     LIST_OPTIONS, TEXT_OPTIONS, VERSION_FIELDS, columns_from_text, columns_to_text, entry_version, is_archived,
     reference_to_text, table_from_text, table_to_text, template_options,
 )
-from converter.sizes import DOC_SIZES
+from converter.sizes import DOC_SIZES, SIZE_SYSTEMS
 
 log = logging.getLogger("converter.storage")
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
@@ -40,8 +44,78 @@ DOC_SCORES = "scores.json"  # records du mini-jeu du bandeau (stockage/records.p
 # configurations créées avant ce réglage (ligne « own_identifiers » absente de l'onglet settings).
 DEFAULT_OWN_IDENTIFIERS = ["FR71419568217", "wallstreetskateshop.com"]
 
-# Onglet -> colonnes attendues (l'ordre dans le Sheet est libre, les noms comptent)
+VALID_KINDS = ["deck", "wheel", "apparel", "cap", "other"]
+
+# Listes dans une cellule (collections, mots reconnus, réglages) : point-virgule. Pas la virgule : elle apparaît dans
+# des noms de collections (« Protection de Skate (Genou, Poigné, etc) ») et dans les tailles (« 3,5 »).
+LIST_SEP = " ; "
+
+# ============================ Onglets du Sheet (format actuel) ============================
+T_TYPES, T_BRANDS, T_COLLECTIONS, T_COLORS, T_SETTINGS = "Types de produits", "Marques", "Collections", "Couleurs", "Réglages"
+T_FORMATS, T_SIZES, T_SCORES = "Modèles de facture", "Tailles", "Records du jeu"
+
+# En-têtes français des options avancées d'un modèle (formats.py : TEXT_OPTIONS, LIST_OPTIONS)
+_OPTION_HEADERS = {
+    "size_layout": "Disposition des tailles", "sku_prefix": "Préfixe SKU", "decimal": "Séparateur décimal",
+    "total_label": "Libellé du total", "units_label": "Libellé des unités", "item_layout": "Disposition des articles",
+    "size_pattern": "Taille dans la désignation", "ignore_lines": "Lignes ignorées",
+    "page_break_labels": "Libellés de report de page", "forced_checks": "Contrôles forcés",
+}
+assert set(_OPTION_HEADERS) == {*TEXT_OPTIONS, *LIST_OPTIONS}  # garde-fou : chaque option a son en-tête
+
+# Onglet -> colonnes : clé interne -> en-tête de la ligne 1, dans l'ordre d'écriture. L'ordre dans le Sheet est libre ;
+# à la lecture, l'en-tête est reconnu sans tenir compte des majuscules, accents et espaces, et la clé interne
+# (ancien nom anglais) est aussi acceptée.
+SHEET_COLUMNS: dict[str, dict[str, str]] = {
+    T_TYPES: {"label": "Mot du titre", "type_key": "Code", "keywords": "Mots reconnus", "kind": "Variantes",
+              "size_chart": "Tableau de tailles", "product_type": "Type Shopify", "collections": "Collections"},
+    T_BRANDS: {"brand": "Marque", "collections": "Collections", "detected": "Cherchée dans les factures"},
+    T_COLLECTIONS: {"collection": "Collection"},
+    T_COLORS: {"color": "Couleur"},
+    T_SETTINGS: {"key": "Réglage", "value": "Valeur"},
+    T_FORMATS: {"name": "Fournisseur", "columns": "Colonnes (ancien modèle)", "notes": "Notes", "match": "Identifiant",
+                "table": "En-têtes", "size_system": "Système de tailles", "size_chart": "Tableau de tailles",
+                "default_vendor": "Marque par défaut", "default_type": "Type par défaut", "logo": "Logo",
+                **{k: _OPTION_HEADERS[k] for k in (*TEXT_OPTIONS, *LIST_OPTIONS)}, "reference": "Totaux de référence",
+                "version": "Version", "version_label": "Libellé de version", "created": "Créée le", "archived": "Archivée"},
+    T_SIZES: {"chart": "Tableau", "system": "Système", "from": "Taille d'origine", "to": "Taille FR"},
+    T_SCORES: {"pseudo": "Pseudo", "score": "Score", "date": "Date"},  # records du mini-jeu, partagés par l'équipe
+}
+# Colonnes facultatives (clés internes) : vides si absentes du Sheet, toujours écrites
+_OPTIONAL_KEYS: dict[str, list[str]] = {
+    T_TYPES: ["size_chart"],
+    T_BRANDS: ["detected"],  # vide = oui ; « non » = marque fixée par un modèle, pas cherchée dans les désignations
+    T_FORMATS: [k for k in SHEET_COLUMNS[T_FORMATS] if k not in ("name", "columns", "notes")],
+}
+# Onglet -> en-têtes obligatoires / facultatifs (messages d'erreur, diagnostic)
 SHEET_SCHEMAS: dict[str, list[str]] = {
+    tab: [h for k, h in cols.items() if k not in _OPTIONAL_KEYS.get(tab, [])] for tab, cols in SHEET_COLUMNS.items()}
+SHEET_OPTIONAL: dict[str, list[str]] = {tab: [SHEET_COLUMNS[tab][k] for k in keys] for tab, keys in _OPTIONAL_KEYS.items()}
+DOC_SHEETS: dict[str, list[str]] = {
+    DOC_RULES: [T_BRANDS, T_COLORS, T_TYPES, T_SETTINGS],
+    DOC_MAPPING: [T_TYPES],
+    DOC_COLLECTIONS: [T_COLLECTIONS, T_TYPES, T_BRANDS],
+    DOC_FORMATS: [T_FORMATS],
+    DOC_SIZES: [T_SIZES],
+    DOC_SCORES: [T_SCORES],
+}
+ALL_SHEETS = list(SHEET_COLUMNS)
+# Lignes de l'onglet Réglages : clé interne -> libellé de la colonne « Réglage » (clé interne acceptée à la lecture)
+SETTING_LABELS = {"title_ignore": "Mots retirés des titres", "sized_numeric_kinds": "Types à tailles numériques",
+                  "own_identifiers": "Nos identifiants"}
+# Listes déroulantes posées à la création d'un onglet (confort d'édition, non bloquantes)
+DROPDOWNS: dict[str, dict[str, list[str]]] = {
+    T_TYPES: {"kind": VALID_KINDS}, T_BRANDS: {"detected": ["oui", "non"]}, T_SIZES: {"system": SIZE_SYSTEMS},
+    T_FORMATS: {"archived": ["oui"]},
+}
+FORMAT_NEW, FORMAT_OLD, FORMAT_EMPTY = "nouveau", "ancien", "vide"
+OLD_FORMAT_MESSAGE = ("Le Google Sheet est encore à l'ancien format (onglets brands, product_types, type_mapping…) : "
+                      "l'application le lit mais n'y enregistre plus la configuration. Faites migrer le Sheet "
+                      "(python -m stockage.migration --sheet, voir README « Migrer le Google Sheet »), puis recommencez.")
+
+# ============================ Ancien format (lu, jamais écrit sauf les records) ============================
+# Onglet -> colonnes attendues (l'ordre dans le Sheet est libre, les noms comptent)
+LEGACY_SHEET_SCHEMAS: dict[str, list[str]] = {
     "brands": ["brand"],
     "colors": ["color"],
     "product_types": ["keywords", "type_key", "kind", "label"],
@@ -56,13 +130,13 @@ SHEET_SCHEMAS: dict[str, list[str]] = {
     "scores": ["pseudo", "score", "date"],  # records du mini-jeu, partagés par l'équipe
 }
 # Colonnes facultatives : lues si présentes (Sheets créés avant leur ajout), toujours écrites
-SHEET_OPTIONAL: dict[str, list[str]] = {
+LEGACY_SHEET_OPTIONAL: dict[str, list[str]] = {
     "product_types": ["size_chart"],
     "supplier_formats": ["match", "table", "size_system", "size_chart", "default_vendor", "default_type", "logo",
                          *TEXT_OPTIONS, *LIST_OPTIONS, "reference",  # options facultatives des modèles (formats.py)
                          *VERSION_FIELDS],  # versions d'un modèle : n°, libellé, date de création, archivée (« oui »)
 }
-DOC_SHEETS: dict[str, list[str]] = {
+LEGACY_DOC_SHEETS: dict[str, list[str]] = {
     DOC_RULES: ["brands", "colors", "product_types", "settings", "title_ignore"],
     DOC_MAPPING: ["type_mapping"],
     DOC_COLLECTIONS: ["collections_allowed", "collections_by_type", "collections_by_brand"],
@@ -70,8 +144,8 @@ DOC_SHEETS: dict[str, list[str]] = {
     DOC_SIZES: ["size_conversions"],
     DOC_SCORES: ["scores"],
 }
-ALL_SHEETS = list(SHEET_SCHEMAS)
-VALID_KINDS = ["deck", "wheel", "apparel", "cap", "other"]
+LEGACY_SHEETS = list(LEGACY_SHEET_SCHEMAS)
+SIZE_KEYS, SCORE_KEYS = ["chart", "system", "from", "to"], ["pseudo", "score", "date"]
 
 
 class StorageError(OSError):
@@ -143,33 +217,87 @@ def _norm(rows: Rows) -> Rows:
     return out
 
 
+def header_key(text: Any) -> str:
+    """En-tête ou libellé comparable : sans accents, majuscules, « _ » ni espaces en trop (« Mots  Reconnus » = « mots reconnus »)."""
+    text = unicodedata.normalize("NFKD", str(text)).encode("ascii", "ignore").decode()
+    return " ".join(text.lower().replace("_", " ").split())
+
+
+def _columns(sheet: str) -> tuple[dict[str, str], list[str], list[str]]:
+    """(clé interne -> en-tête, clés obligatoires, clés facultatives) d'un onglet, du format actuel ou de l'ancien."""
+    if sheet in SHEET_COLUMNS:
+        cols, optional = SHEET_COLUMNS[sheet], _OPTIONAL_KEYS.get(sheet, [])
+        return cols, [k for k in cols if k not in optional], list(optional)
+    if sheet in LEGACY_SHEET_SCHEMAS:  # ancien format : en-tête = clé interne
+        required, optional = LEGACY_SHEET_SCHEMAS[sheet], LEGACY_SHEET_OPTIONAL.get(sheet, [])
+        return {k: k for k in (*required, *optional)}, list(required), list(optional)
+    raise StorageError(f"Onglet inconnu de l'application : « {sheet} »")
+
+
 def read_table(rows: Rows, sheet: str) -> list[dict[str, str]]:
-    """Lit un onglet en enregistrements ; tolère l'ordre libre des colonnes et colonnes en plus."""
+    """Lit un onglet en enregistrements (clés internes) ; tolère l'ordre libre des colonnes et colonnes en plus."""
     if not rows:
         return []
-    schema = SHEET_SCHEMAS[sheet]
-    header = [str(c).strip().lower() for c in rows[0]]
+    cols, required, optional = _columns(sheet)
+    header = [header_key(c) for c in rows[0]]
     idx: dict[str, int] = {}
-    for col in schema:
-        if col not in header:
+    for key in (*required, *optional):
+        names = (header_key(cols[key]), header_key(key))  # en-tête français ou ancien nom anglais
+        found = next((i for i, h in enumerate(header) if h in names), None)
+        if found is not None:
+            idx[key] = found
+        elif key in required:
             raise StorageError(
-                f"Onglet « {sheet} » : colonne « {col} » introuvable "
-                f"(en-tête attendu : {', '.join(schema)})."
+                f"Onglet « {sheet} » : colonne « {cols[key]} » introuvable "
+                f"(en-tête attendu : {', '.join(cols[k] for k in required)})."
             )
-        idx[col] = header.index(col)
-    for col in SHEET_OPTIONAL.get(sheet, []):
-        if col in header:
-            idx[col] = header.index(col)
     out = []
     for r in rows[1:]:
         rec = {col: (str(r[i]).strip() if i < len(r) else "") for col, i in idx.items()}
         if any(rec.values()):
-            out.append({**{c: "" for c in SHEET_OPTIONAL.get(sheet, [])}, **rec})
+            out.append({**{c: "" for c in optional}, **rec})
     return out
+
+
+def detect_format(sheets: Mapping[str, Optional[Rows]]) -> str:
+    """Format d'un Sheet d'après ses onglets non vides : le format actuel l'emporte dès qu'un de ses onglets existe."""
+    if any(sheets.get(s) for s in ALL_SHEETS):
+        return FORMAT_NEW
+    if any(sheets.get(s) for s in LEGACY_SHEETS):
+        return FORMAT_OLD
+    return FORMAT_EMPTY
+
+
+def describe_columns(fmt: str = FORMAT_NEW) -> str:
+    """Colonnes exactes attendues, onglet par onglet (messages d'erreur et diagnostic)."""
+    if fmt == FORMAT_OLD:
+        return "; ".join(f"{k} = {', '.join(v)}" for k, v in LEGACY_SHEET_SCHEMAS.items())
+    return "; ".join(f"{tab} = {', '.join(SHEET_SCHEMAS[tab])}"
+                     + (f" (facultatives : {', '.join(SHEET_OPTIONAL[tab])})" if SHEET_OPTIONAL.get(tab) else "")
+                     for tab in ALL_SHEETS)
 
 
 def _split(value: str) -> list[str]:
     return [p.strip() for p in value.split(",") if p.strip()]
+
+
+def _split_list(value: str) -> list[str]:
+    """Liste d'une cellule du format actuel : « A ; B » (la virgule fait partie de la valeur)."""
+    return [p.strip() for p in str(value or "").split(";") if p.strip()]
+
+
+def _split_codes(value: str) -> list[str]:
+    """Liste de codes ou de mots sans virgule possible (mots reconnus, réglages) : « ; » ou « , » acceptés."""
+    return [p.strip() for p in re.split(r"[;,]", str(value or "")) if p.strip()]
+
+
+def _as_list(value) -> list[str]:
+    """Collection(s) d'une association : texte seul ou liste."""
+    return [value] if isinstance(value, str) else [str(v) for v in (value or [])]
+
+
+def _is_no(value: str) -> bool:
+    return header_key(value) in {"non", "no", "false", "faux", "0"}
 
 
 def _grouped(records: list[dict[str, str]], key: str) -> dict:
@@ -212,8 +340,196 @@ def _version_cells(entry: Mapping) -> list[str]:
             str(entry.get("created") or ""), "oui" if is_archived(dict(entry)) else ""]
 
 
+def _formats_from_records(records: list[dict[str, str]]) -> dict:
+    """Lignes de modèles de facture (clés internes, l'un ou l'autre format) -> document supplier_formats."""
+    formats = []
+    for r in records:
+        if not r["name"]:
+            continue
+        entry: dict = {"name": r["name"]}
+        if r["table"]:  # modèle par en-têtes
+            entry.update(table=table_from_text(r["table"]), match=r["match"])
+            entry.update({k: r[k] for k in ("size_system", "size_chart", "default_vendor", "default_type") if r[k]})
+            entry.update(template_options({k: r[k] for k in (*TEXT_OPTIONS, *LIST_OPTIONS, "reference")}))
+            entry.update(_version_fields(r))
+        else:
+            entry["columns"] = columns_from_text(r["columns"])
+        if r["logo"]:  # fichier du logo dans assets/logos/ (facultatif)
+            entry["logo"] = r["logo"]
+        entry["notes"] = r["notes"]
+        formats.append(entry)
+    return {"formats": formats}
+
+
+def _format_cells(f: Mapping) -> list[str]:
+    """Cellules d'une ligne de modèle de facture, dans l'ordre des colonnes (identique dans les deux formats)."""
+    return [f.get("name", ""), columns_to_text(f.get("columns", [])), f.get("notes", ""), f.get("match", ""),
+            table_to_text(f.get("table") or {}), f.get("size_system", ""), f.get("size_chart", ""),
+            f.get("default_vendor", ""), f.get("default_type", ""), f.get("logo", ""),
+            *(str(f.get(k) or "") for k in TEXT_OPTIONS), *(" ; ".join(f.get(k) or []) for k in LIST_OPTIONS),
+            reference_to_text(f.get("reference") or {}), *_version_cells(f)]
+
+
+def _settings(records: list[dict[str, str]]) -> dict[str, str]:
+    """Onglet Réglages -> {clé interne: valeur} ; libellé français ou clé interne acceptés, réglage inconnu gardé tel quel."""
+    names = {header_key(k): k for k in SETTING_LABELS} | {header_key(v): k for k, v in SETTING_LABELS.items()}
+    return {names.get(header_key(r["key"]), r["key"]): r["value"] for r in records if r["key"]}
+
+
+def _is_rule(r: Mapping[str, str]) -> bool:
+    """Ligne de Types de produits qui est une règle de détection. Une ligne avec seulement un Code (et un Type Shopify
+    ou des collections) garde une association sans règle : rien n'est perdu, mais rien n'est détecté."""
+    return bool(r["keywords"] or r["kind"] or r["label"] or r["size_chart"])
+
+
 def sheets_to_doc(name: str, sheets: Mapping[str, Rows]) -> dict:
-    """Reconstruit un document de config à partir des onglets."""
+    """Reconstruit un document de config à partir des onglets (format actuel ou ancien, détecté automatiquement)."""
+    if detect_format(sheets) == FORMAT_OLD:
+        return _legacy_sheets_to_doc(name, sheets)
+    t = lambda s: read_table(list(sheets.get(s) or []), s)  # noqa: E731
+    if name == DOC_RULES:
+        settings = _settings(t(T_SETTINGS))
+        return {
+            "brands": [r["brand"] for r in t(T_BRANDS) if r["brand"] and not _is_no(r["detected"])],
+            "colors": [r["color"] for r in t(T_COLORS) if r["color"]],
+            "product_types": [
+                {
+                    "keywords": [k.lower() for k in _split_codes(r["keywords"])],
+                    "type_key": r["type_key"],
+                    "kind": r["kind"] or "other",
+                    "label": r["label"],
+                    **({"size_chart": r["size_chart"]} if r["size_chart"] else {}),
+                }
+                for r in t(T_TYPES)
+                if r["type_key"] and _is_rule(r)
+            ],
+            "sized_numeric_kinds": _split_codes(settings.get("sized_numeric_kinds", "apparel")),
+            "own_identifiers": _split_codes(settings.get("own_identifiers", LIST_SEP.join(DEFAULT_OWN_IDENTIFIERS))),
+            "title_ignore": _split_list(settings.get("title_ignore", "")),
+        }
+    if name == DOC_MAPPING:
+        mapping: dict = {}
+        for r in t(T_TYPES):
+            if r["type_key"] and (r["product_type"] or r["type_key"] not in mapping):  # code en double : valeur non vide
+                mapping[r["type_key"]] = r["product_type"]
+        return mapping
+    if name == DOC_COLLECTIONS:
+        return {
+            "allowed": [r["collection"] for r in t(T_COLLECTIONS) if r["collection"]],
+            "by_type_key": _grouped([{"type_key": r["type_key"], "collection": c}
+                                     for r in t(T_TYPES) for c in _split_list(r["collections"])], "type_key"),
+            "by_brand": _grouped([{"brand": r["brand"], "collection": c}
+                                  for r in t(T_BRANDS) for c in _split_list(r["collections"])], "brand"),
+        }
+    if name == DOC_FORMATS:
+        return _formats_from_records(t(T_FORMATS))
+    if name == DOC_SIZES:
+        return {"charts": [{k: r[k] for k in SIZE_KEYS} for r in t(T_SIZES) if r["chart"]]}
+    if name == DOC_SCORES:
+        return {"scores": [{k: r[k] for k in SCORE_KEYS} for r in t(T_SCORES) if r["pseudo"] or r["score"]]}
+    raise StorageError(f"Document de configuration inconnu : {name}")
+
+
+def _type_rows(rules: Mapping, mapping: Mapping, collections: Mapping) -> list[list[str]]:
+    """Onglet Types de produits : une ligne par règle, dans l'ordre de détection, avec son Type Shopify et ses
+    collections ; puis les codes qui n'ont qu'un Type Shopify ou des collections (sans règle), pour ne rien perdre."""
+    by_type = collections.get("by_type_key", {}) or {}
+    mapping = {k: v for k, v in mapping.items() if not str(k).startswith("_")}
+    rows: list[list[str]] = []
+    done: set[str] = set()
+
+    def linked(key: str) -> list[str]:  # Type Shopify et collections : sur la première ligne du code seulement
+        if key in done:
+            return ["", ""]
+        done.add(key)
+        return [str(mapping.get(key) or ""), LIST_SEP.join(_as_list(by_type.get(key)))]
+
+    for r in rules.get("product_types", []):
+        key = str(r.get("type_key", ""))
+        rows.append([str(r.get("label", "") or ""), key, LIST_SEP.join(r.get("keywords", [])), r.get("kind") or "other",
+                     str(r.get("size_chart", "") or ""), *linked(key)])
+    for key in [*mapping, *by_type]:
+        if key not in done:
+            rows.append(["", key, "", "", "", *linked(key)])
+    return rows
+
+
+def _brand_rows(rules: Optional[Mapping], collections: Mapping) -> list[list[str]]:
+    """Onglet Marques : les marques cherchées (liste brands) avec leurs collections, puis les marques qui n'ont que des
+    collections (fixées par un modèle : « non »). Même rapprochement que fiches_config.brands_from_docs."""
+    by_brand = collections.get("by_brand", {}) or {}
+    rows: list[list[str]] = []
+    used: set[str] = set()
+    for b in (rules or {}).get("brands", []):
+        key = b if b in by_brand and b not in used else next(
+            (k for k in by_brand if k.lower() == b.lower() and k not in used), "")
+        if key:
+            used.add(key)
+        rows.append([b, LIST_SEP.join(_as_list(by_brand.get(key))) if key else "", ""])
+    for k, v in by_brand.items():
+        if k not in used:  # sans document des règles (onglet construit seul) : cherchée ou non, inconnu
+            rows.append([k, LIST_SEP.join(_as_list(v)), "non" if rules is not None else ""])
+    return rows
+
+
+def _sheet(tab: str, records: list[list[str]]) -> Rows:
+    """En-tête français + lignes, en texte, sans cellules vides de fin (comme les renvoie l'API Google)."""
+    out: Rows = [list(SHEET_COLUMNS[tab].values())]
+    for row in records:
+        row = [str(c) for c in row]
+        while row and row[-1] == "":
+            row.pop()
+        out.append(row)
+    return out
+
+
+def docs_to_sheets(docs: Mapping[str, Mapping]) -> dict[str, Rows]:
+    """Onglets des documents fournis. Un onglet partagé (Types de produits, Marques) est construit avec tous les
+    documents fournis qui l'alimentent ; un document absent laisse ses colonnes vides."""
+    unknown = [d for d in docs if d not in DOC_SHEETS]
+    if unknown:
+        raise StorageError(f"Document de configuration inconnu : {unknown[0]}")
+    rules, mapping, coll = docs.get(DOC_RULES), docs.get(DOC_MAPPING), docs.get(DOC_COLLECTIONS)
+    out: dict[str, Rows] = {}
+    if rules is not None or mapping is not None or coll is not None:
+        out[T_TYPES] = _sheet(T_TYPES, _type_rows(rules or {}, mapping or {}, coll or {}))
+    if rules is not None or coll is not None:
+        out[T_BRANDS] = _sheet(T_BRANDS, _brand_rows(rules, coll or {}))
+    if rules is not None:
+        out[T_COLORS] = _sheet(T_COLORS, [[c] for c in rules.get("colors", [])])
+        out[T_SETTINGS] = _sheet(T_SETTINGS, [
+            [SETTING_LABELS["title_ignore"], LIST_SEP.join(rules.get("title_ignore", []))],
+            [SETTING_LABELS["sized_numeric_kinds"], LIST_SEP.join(rules.get("sized_numeric_kinds", ["apparel"]))],
+            [SETTING_LABELS["own_identifiers"], LIST_SEP.join(rules.get("own_identifiers", DEFAULT_OWN_IDENTIFIERS))],
+        ])
+    if coll is not None:
+        out[T_COLLECTIONS] = _sheet(T_COLLECTIONS, [[c] for c in coll.get("allowed", [])])
+    if DOC_FORMATS in docs:
+        out[T_FORMATS] = _sheet(T_FORMATS, [_format_cells(f) for f in docs[DOC_FORMATS].get("formats", [])])
+    if DOC_SIZES in docs:
+        out[T_SIZES] = _sheet(T_SIZES, [[str(r.get(k, "")) for k in SIZE_KEYS] for r in docs[DOC_SIZES].get("charts", [])])
+    if DOC_SCORES in docs:
+        out[T_SCORES] = _sheet(T_SCORES, [[str(r.get(k, "")) for k in SCORE_KEYS] for r in docs[DOC_SCORES].get("scores", [])])
+    return out
+
+
+def doc_to_sheets(name: str, data: Mapping) -> dict[str, Rows]:
+    """Éclate un document de config en onglets (en-tête + lignes, tout en texte). Seul, un document laisse vides les
+    colonnes des onglets partagés qui viennent d'un autre (SheetsStore.save les complète avec le Sheet)."""
+    if name not in DOC_SHEETS:
+        raise StorageError(f"Document de configuration inconnu : {name}")
+    return {s: rows for s, rows in docs_to_sheets({name: data}).items() if s in DOC_SHEETS[name]}
+
+
+def linked_docs(name: str) -> list[str]:
+    """Documents qui partagent un onglet avec `name` (lui compris) : à réécrire ensemble."""
+    tabs = set(DOC_SHEETS[name])
+    return [d for d, sheets in DOC_SHEETS.items() if tabs & set(sheets)]
+
+
+# ----------------------------- Ancien format -----------------------------
+def _legacy_sheets_to_doc(name: str, sheets: Mapping[str, Rows]) -> dict:
+    """Reconstruit un document de config à partir des onglets de l'ancien format."""
     t = lambda s: read_table(list(sheets.get(s) or []), s)  # noqa: E731
     if name == DOC_RULES:
         types = [
@@ -245,38 +561,23 @@ def sheets_to_doc(name: str, sheets: Mapping[str, Rows]) -> dict:
             "by_brand": _grouped(t("collections_by_brand"), "brand"),
         }
     if name == DOC_FORMATS:
-        formats = []
-        for r in t("supplier_formats"):
-            if not r["name"]:
-                continue
-            entry: dict = {"name": r["name"]}
-            if r["table"]:  # modèle par en-têtes
-                entry.update(table=table_from_text(r["table"]), match=r["match"])
-                entry.update({k: r[k] for k in ("size_system", "size_chart", "default_vendor", "default_type") if r[k]})
-                entry.update(template_options({k: r[k] for k in (*TEXT_OPTIONS, *LIST_OPTIONS, "reference")}))
-                entry.update(_version_fields(r))
-            else:
-                entry["columns"] = columns_from_text(r["columns"])
-            if r["logo"]:  # fichier du logo dans assets/logos/ (facultatif)
-                entry["logo"] = r["logo"]
-            entry["notes"] = r["notes"]
-            formats.append(entry)
-        return {"formats": formats}
+        return _formats_from_records(t("supplier_formats"))
     if name == DOC_SIZES:
-        return {"charts": [{k: r[k] for k in SHEET_SCHEMAS["size_conversions"]} for r in t("size_conversions") if r["chart"]]}
+        return {"charts": [{k: r[k] for k in SIZE_KEYS} for r in t("size_conversions") if r["chart"]]}
     if name == DOC_SCORES:
-        return {"scores": [{k: r[k] for k in SHEET_SCHEMAS["scores"]} for r in t("scores") if r["pseudo"] or r["score"]]}
+        return {"scores": [{k: r[k] for k in SCORE_KEYS} for r in t("scores") if r["pseudo"] or r["score"]]}
     raise StorageError(f"Document de configuration inconnu : {name}")
 
 
-def doc_to_sheets(name: str, data: Mapping) -> dict[str, Rows]:
-    """Éclate un document de config en onglets (en-tête + lignes, tout en texte)."""
+def _legacy_doc_to_sheets(name: str, data: Mapping) -> dict[str, Rows]:
+    """Onglets de l'ancien format : seuls les records y sont encore écrits (Sheet pas encore migré) ; sert aussi aux
+    tests et à la migration pour fabriquer un Sheet à l'ancien format."""
     def sheet(name_: str, records: list[list[str]]) -> Rows:
-        optional = SHEET_OPTIONAL.get(name_, [])
+        optional = LEGACY_SHEET_OPTIONAL.get(name_, [])
         for row in records if optional else []:  # cellules facultatives vides de fin retirées
-            while len(row) > len(SHEET_SCHEMAS[name_]) and row[-1] == "":
+            while len(row) > len(LEGACY_SHEET_SCHEMAS[name_]) and row[-1] == "":
                 row.pop()
-        return [[*SHEET_SCHEMAS[name_], *optional], *records]
+        return [[*LEGACY_SHEET_SCHEMAS[name_], *optional], *records]
 
     if name == DOC_RULES:
         return {
@@ -303,26 +604,11 @@ def doc_to_sheets(name: str, data: Mapping) -> dict[str, Rows]:
             "collections_by_brand": sheet("collections_by_brand", _ungrouped(data.get("by_brand", {}))),
         }
     if name == DOC_FORMATS:
-        return {
-            "supplier_formats": sheet(
-                "supplier_formats",
-                [[f.get("name", ""), columns_to_text(f.get("columns", [])), f.get("notes", ""), f.get("match", ""),
-                  table_to_text(f.get("table") or {}), f.get("size_system", ""), f.get("size_chart", ""),
-                  f.get("default_vendor", ""), f.get("default_type", ""), f.get("logo", ""),
-                  *(str(f.get(k) or "") for k in TEXT_OPTIONS), *(" ; ".join(f.get(k) or []) for k in LIST_OPTIONS),
-                  reference_to_text(f.get("reference") or {}), *_version_cells(f)]
-                 for f in data.get("formats", [])],
-            )
-        }
+        return {"supplier_formats": sheet("supplier_formats", [_format_cells(f) for f in data.get("formats", [])])}
     if name == DOC_SIZES:
-        return {
-            "size_conversions": sheet(
-                "size_conversions",
-                [[str(r.get(k, "")) for k in SHEET_SCHEMAS["size_conversions"]] for r in data.get("charts", [])],
-            )
-        }
+        return {"size_conversions": sheet("size_conversions", [[str(r.get(k, "")) for k in SIZE_KEYS] for r in data.get("charts", [])])}
     if name == DOC_SCORES:
-        return {"scores": sheet("scores", [[str(r.get(k, "")) for k in SHEET_SCHEMAS["scores"]] for r in data.get("scores", [])])}
+        return {"scores": sheet("scores", [[str(r.get(k, "")) for k in SCORE_KEYS] for r in data.get("scores", [])])}
     raise StorageError(f"Document de configuration inconnu : {name}")
 
 
@@ -338,8 +624,9 @@ class SheetsGateway(Protocol):
 class SheetsStore:
     """Config stockée dans un Google Sheet, avec cache mémoire (TTL) pour économiser le quota d'API.
 
-    - Un seul appel de lecture groupé pour tous les onglets.
-    - Onglets absents/vides : créés et pré-remplis depuis `seed` (config locale) à la première connexion.
+    - Un seul appel de lecture groupé pour tous les onglets (des deux formats).
+    - Format détecté à chaque lecture (`format`) : actuel, ancien (lecture seule) ou Sheet vide.
+    - Onglets absents/vides : créés et pré-remplis depuis `seed` (config locale), jamais dans un Sheet à l'ancien format.
     - À l'enregistrement, seuls les onglets modifiés sont réécrits.
     - Dernier enregistrement gagnant (pas de verrou multi-utilisateur).
     """
@@ -357,39 +644,53 @@ class SheetsStore:
         self._lock = threading.RLock()
         self.description = gateway.description
         self.url = gateway.url
+        self.format: Optional[str] = None  # FORMAT_NEW / FORMAT_OLD, connu après la première lecture
 
     def _fetch(self) -> dict[str, Rows]:
         log.info("Lecture de la config depuis Google Sheets (cache vide ou expiré)…")
-        data = self._gw.read_all(ALL_SHEETS)
-        missing = [s for s in ALL_SHEETS if not data.get(s)]
-        if missing:
-            log.warning("Onglets absents ou vides : %s → création et pré-remplissage depuis la config locale", missing)
-            self._seed_sheets(missing)
-            data = self._gw.read_all(ALL_SHEETS)
-        log.info("Config chargée : %s", {s: max(len(data.get(s) or []) - 1, 0) for s in ALL_SHEETS})
-        return {s: data.get(s) or [] for s in ALL_SHEETS}
+        names = [*ALL_SHEETS, *LEGACY_SHEETS]
+        data = self._gw.read_all(names)
+        fmt = detect_format(data)
+        if fmt == FORMAT_OLD:
+            # Ancien format : rien n'est créé (les nouveaux onglets, pré-remplis depuis config/, masqueraient le Sheet)
+            log.warning("Sheet à l'ancien format : configuration en lecture seule tant qu'il n'est pas migré "
+                        "(python -m stockage.migration --sheet)")
+        else:
+            missing = [s for s in ALL_SHEETS if not data.get(s)]
+            if missing:
+                log.warning("Onglets absents ou vides : %s → création et pré-remplissage depuis la config locale", missing)
+                self._seed_sheets(missing)
+                data = self._gw.read_all(names)
+            fmt = FORMAT_NEW
+            legacy = [s for s in LEGACY_SHEETS if data.get(s)]
+            if legacy:
+                log.warning("Anciens onglets encore présents, ignorés : %s", legacy)
+        self.format = fmt
+        shown = ALL_SHEETS if fmt == FORMAT_NEW else LEGACY_SHEETS
+        log.info("Config chargée (format %s) : %s", fmt, {s: max(len(data.get(s) or []) - 1, 0) for s in shown})
+        return {s: data.get(s) or [] for s in names}
 
     def _seed_sheets(self, missing: list[str]) -> None:
+        docs: dict[str, dict] = {}
         for doc, sheets in DOC_SHEETS.items():
-            todo = [s for s in sheets if s in missing]
-            if not todo:
+            if not any(s in missing for s in sheets):
                 continue
             try:
                 # Records : toujours un onglet neuf (les parties jouées en local ne sont pas recopiées)
-                source = self._seed.load(doc) if self._seed and doc != DOC_SCORES else {}
+                docs[doc] = self._seed.load(doc) if self._seed and doc != DOC_SCORES else {}
             except (OSError, ValueError) as exc:
                 log.warning("Graine locale illisible pour %s (%s) : onglets créés vides", doc, exc)
-                source = {}
-            rows = doc_to_sheets(doc, source)
-            for s in todo:
-                log.info("Initialisation de l'onglet « %s » (%d ligne(s))", s, len(rows[s]) - 1)
-                try:
-                    self._gw.write(s, rows[s])
-                except StorageError as exc:
-                    if doc != DOC_SCORES:
-                        raise
-                    # Onglet des records non créé (Sheet en lecture seule…) : toléré, la config se charge quand même
-                    log.warning("Onglet « %s » non créé (records indisponibles) : %s", s, exc)
+                docs[doc] = {}
+        rows = docs_to_sheets(docs)
+        for s in missing:
+            log.info("Initialisation de l'onglet « %s » (%d ligne(s))", s, len(rows[s]) - 1)
+            try:
+                self._gw.write(s, rows[s])
+            except StorageError as exc:
+                if s != T_SCORES:
+                    raise
+                # Onglet des records non créé (Sheet en lecture seule…) : toléré, la config se charge quand même
+                log.warning("Onglet « %s » non créé (records indisponibles) : %s", s, exc)
 
     def _bundle(self) -> dict[str, Rows]:
         with self._lock:
@@ -402,9 +703,17 @@ class SheetsStore:
         return sheets_to_doc(name, self._bundle())
 
     def save(self, name: str, data: dict) -> None:
-        new = doc_to_sheets(name, data)
         with self._lock:
             bundle = self._bundle()
+            if self.format == FORMAT_OLD:
+                if name != DOC_SCORES:
+                    raise StorageError(OLD_FORMAT_MESSAGE)
+                new = _legacy_doc_to_sheets(name, data)  # records : seul onglet encore écrit avant la migration
+            else:
+                # Onglets partagés : les autres documents qui les alimentent sont relus du Sheet (cache)
+                docs = {d: sheets_to_doc(d, bundle) for d in linked_docs(name) if d != name}
+                docs[name] = data
+                new = {s: rows for s, rows in docs_to_sheets(docs).items() if s in DOC_SHEETS[name]}
             for sheet, rows in new.items():
                 if _norm(rows) != _norm(bundle.get(sheet, [])):
                     log.info("Enregistrement de l'onglet « %s » (%d ligne(s))", sheet, len(rows) - 1)
@@ -621,19 +930,37 @@ class GSpreadGateway:
             if created:
                 ws.freeze(rows=1)
                 ws.format("1:1", {"textFormat": {"bold": True}})
-                if name == "product_types":
-                    self._kind_dropdown(ws)
+                if name in DROPDOWNS:
+                    self._dropdowns(ws, name, rows[0])
 
-    def _kind_dropdown(self, ws) -> None:
-        """Liste déroulante sur la colonne « kind » (confort d'édition ; échec sans conséquence)."""
-        try:
-            self._sh.batch_update({"requests": [{"setDataValidation": {
-                "range": {"sheetId": ws.id, "startRowIndex": 1, "endRowIndex": 1000, "startColumnIndex": 2, "endColumnIndex": 3},
-                "rule": {"condition": {"type": "ONE_OF_LIST", "values": [{"userEnteredValue": k} for k in VALID_KINDS]},
+    def _dropdowns(self, ws, name: str, header: list[str]) -> None:
+        """Listes déroulantes de l'onglet (Variantes, Système…) : confort d'édition, non bloquantes ; échec sans conséquence."""
+        requests = []
+        for key, values in DROPDOWNS[name].items():
+            label = SHEET_COLUMNS[name][key]
+            if label not in header:
+                continue
+            col = header.index(label)
+            requests.append({"setDataValidation": {
+                "range": {"sheetId": ws.id, "startRowIndex": 1, "endRowIndex": 1000, "startColumnIndex": col, "endColumnIndex": col + 1},
+                "rule": {"condition": {"type": "ONE_OF_LIST", "values": [{"userEnteredValue": v} for v in values]},
                          "showCustomUi": True, "strict": False},
-            }}]})
+            }})
+        try:
+            if requests:
+                self._sh.batch_update({"requests": requests})
         except Exception as exc:  # noqa: BLE001
-            log.warning("Liste déroulante « kind » non créée (sans conséquence) : %s", exc)
+            log.warning("Listes déroulantes de « %s » non créées (sans conséquence) : %s", name, exc)
+
+    def titles(self) -> list[str]:
+        """Noms des onglets présents, dans l'ordre du Sheet (migration)."""
+        with self._step("liste des onglets"):
+            return [ws.title for ws in self._sh.worksheets()]
+
+    def rename(self, old: str, new: str) -> None:
+        """Renomme un onglet (migration : archivage « ANCIEN · … », retour arrière)."""
+        with self._step(f"renommage de l'onglet « {old} » en « {new} »"):
+            self._sh.worksheet(old).update_title(new)
 
 
 # ============================ Fabrique ============================
