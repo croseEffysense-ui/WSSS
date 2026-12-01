@@ -35,7 +35,12 @@ TABLE_FIELDS: dict[str, str] = {
     # répartition par taille « 40 / 1  42 / 2 » (ou une seule taille par ligne) : une ligne par taille
     "sizes": "Tailles / Quantités",
     "barcode": "Code-barres (EAN)",  # colonne dédiée ; sinon un EAN est cherché dans la désignation
+    # une seule taille par ligne (« M », « 42 ») : jamais lue comme « taille / qté » (« 10/12 » reste une taille)
+    "size": "Taille (une par ligne)",
+    "color": "Couleur",  # couleur de l'article : prioritaire sur la couleur trouvée dans la désignation
 }
+# champs qui s'excluent : une colonne « Taille » simple OU une répartition « Tailles / Quantités »
+EXCLUSIVE_FIELDS = (("size", "sizes"),)
 # champs dont l'en-tête peut réunir plusieurs colonnes : « Produit + Couleur », « Article + Couleur » (SKU recollé par un tiret)
 MULTI_COLUMN_FIELDS = ("description", "sku")
 
@@ -84,6 +89,9 @@ _TABLE_ALIASES: dict[str, str] = {
     "sizes": "sizes", "tailles quantites": "sizes", "taille quantite": "sizes", "tailles": "sizes", "taille": "sizes",
     "barcode": "barcode", "code barres ean": "barcode", "code barres": "barcode", "code barre": "barcode", "ean": "barcode",
     "gencod": "barcode",
+    # « taille » seul reste « Tailles / Quantités » (modèles existants) ; la taille simple a son libellé complet
+    "size": "size", "taille une par ligne": "size", "taille unique par ligne": "size",
+    "color": "color", "couleur": "color", "couleurs": "color", "coloris": "color", "colour": "color",
 }
 
 
@@ -211,6 +219,10 @@ def validate_table(name: str, table: dict[str, str]) -> list[str]:
     dupes = sorted({v for v in labels if labels.count(v) > 1})
     if dupes:
         errors.append(f"même en-tête utilisé pour plusieurs champs : {', '.join(dupes)}")
+    for a, b in EXCLUSIVE_FIELDS:
+        if has(a) and has(b):
+            errors.append(f"« {TABLE_FIELDS[a]} » et « {TABLE_FIELDS[b]} » ne vont pas ensemble : gardez-en un seul "
+                          "(une taille par ligne, ou plusieurs tailles et quantités par article)")
     return errors
 
 

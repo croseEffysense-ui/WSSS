@@ -448,6 +448,10 @@ def _features(ev: Evaluation) -> list[str]:
         out.append("Tailles sur une ligne (« XS S M L »), quantités alignées en dessous")
     elif sizes_read:
         out.append("Tailles et quantités dans une colonne (« 40 / 1  42 / 2 »)")
+    if "size" in ev.mapping:
+        out.append(f"Une taille par ligne dans la colonne « {ev.mapping['size']} »")
+    if "color" in ev.mapping:
+        out.append(f"Couleur dans la colonne « {ev.mapping['color']} »")
     if "public_price" not in ev.mapping and any(i.public_price is not None for i in ev.items):
         out.append("Prix de vente conseillé lu sur sa propre ligne (« MSRP: »)")
     if " + " in ev.mapping.get("sku", ""):
@@ -531,6 +535,9 @@ def propose_template(pages: list[list[Line]], text: str, own: tuple[str, ...] | 
     trial = _sku_with_colour(pages, text, best, columns, proposal.match)
     if trial is not None:
         best, columns = trial
+    trial = _single_size(pages, text, best, columns, proposal.match)
+    if trial is not None:
+        best, columns = trial
     if best.total is not None:
         best.options["total_label"] = best.total.label
     best.options["reference"] = {"lines": len(best.items), "units": sum(i.qty for i in best.items),
@@ -577,6 +584,24 @@ def _sku_with_colour(pages: list[list[Line]], text: str, best: Evaluation, colum
     if len(trial.items) == len(best.items) and _clashes(trial.items) < _clashes(best.items) and trial.score >= best.score:
         return trial, fixed
     return None
+
+
+def _single_size(pages: list[list[Line]], text: str, best: Evaluation, columns: list[Column],
+                 match: str) -> Optional[tuple[Evaluation, list[Column]]]:
+    """Colonne « Taille » qui ne contient qu'une taille par ligne (aucune paire « 40 / 1 ») : proposée en « Taille (une par
+    ligne) », plus claire pour l'utilisateur, si la lecture reste exactement la même (références, tailles, quantités)."""
+    if "sizes" not in best.mapping or best.options.get("size_layout") in ("grid", "pairs"):
+        return None
+    trace = best.analysis.table_trace
+    if (trace and any("→ Tailles lues" in row for row in trace.cells)) or not any(i.size for i in best.items):
+        return None
+    mapping = {("size" if f == "sizes" else f): label for f, label in best.mapping.items()}
+    options = {k: v for k, v in best.options.items() if k != "size_layout"}  # « column » ne concerne que « Tailles / Quantités »
+    trial = evaluate(pages, text, mapping, options, best.method, match=match)
+    same = [(i.sku, i.size, i.qty) for i in trial.items] == [(i.sku, i.size, i.qty) for i in best.items]
+    if not same or trial.score < best.score:
+        return None
+    return trial, [Column(c.label, c.x0, c.x1, "size" if c.field == "sizes" else c.field, c.lo, c.hi) for c in columns]
 
 
 def article_lines(pages: list[list[Line]], trace: Optional[TableTrace]) -> list[Line]:

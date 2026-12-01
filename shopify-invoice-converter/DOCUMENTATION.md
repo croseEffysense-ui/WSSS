@@ -280,7 +280,7 @@ Procédure complète (projet Google Cloud, partage du Sheet, secrets) : `README.
 ---
 
 ## Annexe — Format des titres et lignes de frais
-- **Titres** : roues `MARQUE Wheels - Nom - DIAMÈTRE - DURETÉ` (ex. `Wallstreet Wheels - Easy Formula - 52MM - 95A`) ; planches `MARQUE Board - Nom - Couleur` (la largeur n'est qu'une variante : deux largeurs = un produit) ; autres `MARQUE - Type - Nom - Couleur`. Le « Type » est le libellé (`label`) du type de produit ; vide = omis.
+- **Titres** : roues `MARQUE Wheels - Nom - DIAMÈTRE - DURETÉ` (ex. `Wallstreet Wheels - Easy Formula - 52MM - 95A`) ; planches `MARQUE Board - Nom - Couleur` (la largeur n'est qu'une variante : deux largeurs = un produit) ; autres `MARQUE - Type - Nom - Couleur`. La couleur vient de la colonne « Couleur » du modèle si elle est renseignée (retirée du nom pour éviter le doublon ; non utilisée pour les roues), sinon de la désignation (`detect_color`). Le « Type » est le libellé (`label`) du type de produit ; vide = omis.
 - **Tailles** reconnues dans la désignation : lettres, doubles (`S/M`, `JR/XS`…), numériques (vêtements) et pointures `42 EU`.
 - **Lignes de frais** (`Delivery Charge…`, `Shipment`, `Frais de port`…) : ignorées avec une note, jamais importées comme produits (`analysis.split_non_product_lines`), mais comptées dans le contrôle du total.
 

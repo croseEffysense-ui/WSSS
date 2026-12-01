@@ -27,6 +27,8 @@ FIELD_COLORS: dict[str, tuple[int, int, int]] = {
     "public_price": (227, 119, 194),
     "sizes": (23, 190, 207),
     "barcode": (188, 189, 34),
+    "size": (23, 190, 207),  # même couleur que « Tailles / Quantités » : les deux s'excluent
+    "color": (219, 179, 0),
 }
 UNUSED_COLOR = (160, 160, 160)
 

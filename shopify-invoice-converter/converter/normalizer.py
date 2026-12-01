@@ -131,6 +131,50 @@ def detect_color(description: str, colors: list[str]) -> tuple[str, str]:
     return best[2], _clean(description[: m.start()] + " " + description[m.end():])
 
 
+def _fold(text: str) -> str:
+    """Comparaison souple : minuscules, sans accents, espaces simples (« ÉCRU  » = « ecru »)."""
+    text = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode()
+    return " ".join(text.lower().split())
+
+
+def column_color(color: str, description: str, colors: list[str]) -> tuple[str, str, Optional[str]]:
+    """Couleur lue dans la colonne « Couleur » du modèle (prioritaire, jamais devinée).
+
+    Retourne (couleur du titre, description sans cette couleur, alerte ou None). Écrite comme dans la liste des couleurs
+    si elle y figure (« BLACK » -> « Black ») ; sinon gardée telle quelle (casse de titre si tout en majuscules) avec une
+    alerte. Retirée de la désignation (occurrence la plus à droite) pour ne pas apparaître deux fois dans le titre.
+    """
+    raw = _clean(color)
+    known = next((c for c in colors if _fold(c) == _fold(raw)), None)
+    problem = None
+    if known is None:
+        known = raw.title() if raw.isupper() else raw
+        problem = (f"Couleur « {known} » (colonne Couleur) absente de la liste des couleurs : acceptée telle quelle. "
+                   "Ajoutez-la dans Paramètres Shopify → Données métier → couleurs (onglet colors du Sheet) pour la reconnaître "
+                   "aussi dans les désignations.")
+    found = [m for phrase in {raw, known} for m in _phrase_re(phrase).finditer(description)]
+    if not found:
+        return known, description, problem
+    m = max(found, key=lambda m: (m.end(), m.end() - m.start()))
+    return known, _clean(description[: m.start()] + " " + description[m.end():]), problem
+
+
+def unknown_colors(values: list[str], colors: list[str]) -> list[str]:
+    """Couleurs lues (colonne Couleur) absentes de la liste des couleurs, sans doublon, dans l'ordre de lecture."""
+    known = {_fold(c) for c in colors}
+    return list(dict.fromkeys(_clean(v) for v in values if _clean(v) and _fold(_clean(v)) not in known))
+
+
+def _title_color(item: LineItem, text: str, colors: list[str], warnings: list[str]) -> tuple[str, str]:
+    """(couleur de fin de titre, reste de la désignation) : colonne Couleur du modèle, sinon couleur de la désignation."""
+    if not _clean(item.color):  # colonne vide (ou « - ») : comportement des modèles sans colonne Couleur
+        return detect_color(text, colors)
+    color, rest, problem = column_color(item.color, text, colors)
+    if problem:
+        warnings.append(problem)
+    return color, rest
+
+
 def remove_words(description: str, words: list[str]) -> str:
     """Retire les mots parasites des titres (« (EU) », « ADULT »…)."""
     for word in sorted((w for w in words if w.strip()), key=len, reverse=True):
@@ -230,7 +274,7 @@ def normalize_item(
             opt.update(n1="Largeur", v1=w)  # la largeur est une variante : plus dans le titre
         else:
             warnings.append("Largeur de planche non trouvée dans la désignation (ex. 8.25) : complétez l'option Largeur à l'étape 3.")
-        color, rest = detect_color(" ".join(tokens), rules.get("colors", []))
+        color, rest = _title_color(item, " ".join(tokens), rules.get("colors", []), warnings)
         if color:
             tokens = rest.split()
             tail_parts.append(color)
@@ -262,7 +306,7 @@ def normalize_item(
             opt["v1"], problem = convert_size(opt["v1"], size_system, chart, charts or {})
             if problem:
                 warnings.append(problem)
-        color, rest = detect_color(" ".join(tokens), rules.get("colors", []))
+        color, rest = _title_color(item, " ".join(tokens), rules.get("colors", []), warnings)
         if color:
             tokens = rest.split()
             tail_parts.append(color)

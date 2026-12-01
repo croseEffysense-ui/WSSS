@@ -15,6 +15,7 @@ from .analysis import NON_PRODUCT_RE, Analysis
 from .formats import normalize_label, supplier_in_text
 from .identifiers import is_own, squash
 from .models import LineItem
+from .normalizer import unknown_colors
 from .table_parser import BARCODE_RE, ROLE_FOOTER, ROLE_IGNORED, ROLE_ITEM, ROLE_OUTSIDE, parse_amount
 
 STATUS_OK, STATUS_WARNING, STATUS_BLOCKING = "ok", "warning", "blocking"
@@ -445,6 +446,36 @@ def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str 
     return checks
 
 
+def _column_checks(items: list[LineItem], mapping: Optional[dict[str, str]], colors: Optional[list[str]]) -> list[Check]:
+    """Colonnes « Taille (une par ligne) » et « Couleur » choisies dans le modèle : valeurs lues sur chaque article ?
+    Rien sans ces colonnes (les rapports des modèles existants restent identiques)."""
+    checks: list[Check] = []
+    for fld, label, what, fallback in (("size", "Colonne Taille", "taille", "la taille est alors cherchée dans le nom"),
+                                       ("color", "Colonne Couleur", "couleur", "la couleur est alors cherchée dans le nom")):
+        header = str((mapping or {}).get(fld) or "").strip()
+        if not header or not items:
+            continue
+        values = [getattr(i, fld).strip() for i in items]
+        read = list(dict.fromkeys(v for v in values if v))
+        empty = [i.sku for i, v in zip(items, values) if not v]
+        examples = ", ".join(read[:6]) + ("…" if len(read) > 6 else "")
+        if not read:
+            checks.append(Check(f"{fld}_column", label, STATUS_WARNING,
+                                f"aucune {what} lue dans la colonne « {header} » : vérifiez votre choix à l'écran 3"))
+        elif empty:
+            checks.append(Check(f"{fld}_column", label, STATUS_WARNING,
+                                f"lues : {examples} ; vide sur {len(empty)} ligne(s) ({', '.join(dict.fromkeys(empty[:5]))}) : {fallback}"))
+        else:
+            checks.append(Check(f"{fld}_column", label, STATUS_OK, f"{len(read)} différente(s) : {examples}"))
+        if fld == "color" and colors is not None and read:
+            unknown = unknown_colors(read, colors)
+            if unknown:
+                checks.append(Check("color_unknown", "Couleurs hors liste", STATUS_WARNING,
+                                    f"{', '.join(unknown[:8])} : acceptées telles quelles dans les titres ; ajoutez-les à la liste des "
+                                    "couleurs (Paramètres Shopify → Données métier) pour les reconnaître aussi dans les désignations"))
+    return checks
+
+
 def _supplier_checks(a: Analysis, match: str, name: str, own: Iterable[str], templates: dict[str, dict], replacing: bool) -> list[Check]:
     checks: list[Check] = []
     # remplacement ou nouvelle version : les versions du même fournisseur ne sont pas des conflits (même nom, même n° de TVA)
@@ -483,14 +514,18 @@ def quality_report(
     replacing: bool = False,
     units_label: str = "",
     declared_units: Optional[int] = None,
+    mapping: Optional[dict[str, str]] = None,
+    colors: Optional[list[str]] = None,
 ) -> QualityReport:
     """Contrôles avant enregistrement d'un modèle lu sur `analysis` (le PDF exemple lu avec ce modèle).
 
     `printed_total` = total HT imprimé confirmé par l'utilisateur ; `templates` = modèles déjà enregistrés
     (conflits de nom et de n° de TVA) ; `replacing` = l'utilisateur remplace le modèle existant du même nom ;
     `units_label` = libellé du total d'unités propre au fournisseur (option `units_label` du modèle) ;
-    `declared_units` = total d'unités annoncé corrigé à la main par l'utilisateur (remplace celui lu sur la facture).
+    `declared_units` = total d'unités annoncé corrigé à la main par l'utilisateur (remplace celui lu sur la facture) ;
+    `mapping` = colonnes du modèle (contrôle des colonnes Taille et Couleur) ; `colors` = liste des couleurs connues.
     """
     own = list(own)
     return QualityReport([*_supplier_checks(analysis, match, name, own, templates or {}, replacing),
-                          *_table_checks(analysis, printed_total, units_label, declared_units)])
+                          *_table_checks(analysis, printed_total, units_label, declared_units),
+                          *_column_checks(analysis.items, mapping, colors)])

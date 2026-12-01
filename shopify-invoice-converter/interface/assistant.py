@@ -37,7 +37,7 @@ from converter.template_builder import (
 
 from stockage.config import load_formats, load_json, own_identifiers, save_json
 from stockage.fiches_config import families_from_docs
-from stockage.sources import DOC_FORMATS, StorageError
+from stockage.sources import DOC_FORMATS, DOC_RULES, StorageError
 
 log = logging.getLogger("converter.wizard")
 
@@ -52,7 +52,9 @@ FIELD_CHOICES: dict[str, str] = {
     "unit_price_net": "Prix d'achat après remise",
     "total": "Total de la ligne (HT)",
     "public_price": "Prix de vente conseillé (TTC)",
-    "sizes": "Tailles et quantités",
+    "size": "Taille (une par ligne)",
+    "sizes": "Grille tailles + quantités (plusieurs tailles par article)",
+    "color": "Couleur",
     "barcode": "Code-barres",
 }
 _LABEL_TO_FIELD = {v: k for k, v in FIELD_CHOICES.items()}
@@ -162,6 +164,8 @@ def _options(w: dict, proposal: Proposal, templates: dict) -> dict:
             options["size_pattern"] = w["size_pattern"]
     if w.get("not_articles"):
         options["ignore_lines"] = list(dict.fromkeys([*options.get("ignore_lines", []), *w["not_articles"]]))
+    if options.get("size_layout") in ("pairs", "column") and "sizes" not in _mapping(w, proposal)[0]:
+        options.pop("size_layout")  # disposition propre à « Tailles / Quantités », remplacée par « Taille (une par ligne) »
     return options
 
 
@@ -298,6 +302,12 @@ def _step_table(w: dict, proposal: Proposal, ev: Evaluation, pdf: WizardPdf) -> 
     for e in errors:
         st.warning(e)
     st.caption(f"Lecture : {len(ev.items)} article(s) avec ces choix." + (f" Reconnu : {' · '.join(proposal.features)}." if proposal.features else ""))
+    for fld, what in (("size", "Tailles"), ("color", "Couleurs")):  # colonnes Taille / Couleur choisies : ce qui est lu
+        if fld in ev.mapping:
+            read = list(dict.fromkeys(v for i in ev.items if (v := getattr(i, fld).strip())))
+            empty = sum(1 for i in ev.items if not getattr(i, fld).strip())
+            st.caption(f"{what} lues dans « {ev.mapping[fld]} » : " + (", ".join(read[:8]) + ("…" if len(read) > 8 else "") if read else "aucune")
+                       + (f" ({empty} ligne(s) sans valeur)" if read and empty else ""))
     with st.expander("L'en-tête n'est pas le bon ?"):
         choices = [proposal.header, *[h for h in proposal.headers if h != proposal.header]] if proposal.header else proposal.headers
         if not choices:
@@ -331,6 +341,9 @@ def _step_sizes(w: dict, ev: Evaluation, templates: dict, raw_descriptions: list
         help="La taille trouvée est retirée du nom du produit et convertie avec le tableau choisi ci-dessous. "
              "Rien n'est deviné : si un nom contient 2 tailles, la ligne est signalée.",
     )
+    if "size" in ev.mapping:
+        st.caption(f"Les tailles sont lues dans la colonne « {ev.mapping['size']} » (écran 3) : elles passent avant celles "
+                   "du nom du produit. Une ligne sans taille dans cette colonne garde la taille trouvée dans le nom.")
     if not _has_sizes(ev):
         st.info("Aucune taille n'a été trouvée sur cette facture." + ("" if w["size_pattern"] else " Si la taille est écrite dans "
                 "le nom du produit (ex. « M07 »), choisissez ci-dessus comment elle est écrite."))
@@ -388,7 +401,8 @@ def _report(w: dict, proposal: Proposal, ev: Evaluation, templates: dict, printe
     same = bool(w.get("edit")) and name.lower() == _supplier(w["edit"], templates).lower()
     replacing = _existing(w, templates) is not None and (same or bool(w.get("mode")))
     return quality_report(ev.analysis, printed_total=printed, match=_match(w, proposal), name=name,
-                          own=own_identifiers(), templates=templates, replacing=replacing, declared_units=w.get("units_fix"))
+                          own=own_identifiers(), templates=templates, replacing=replacing, declared_units=w.get("units_fix"),
+                          mapping=ev.mapping, colors=load_json(DOC_RULES).get("colors", []))
 
 
 def _show_report(report: QualityReport) -> None:

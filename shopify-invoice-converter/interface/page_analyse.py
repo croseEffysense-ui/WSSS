@@ -250,6 +250,8 @@ def render_convert(choice: str, data: AppData) -> None:
             "Total": st.column_config.NumberColumn(format="%.2f €"),
             "Prix public TTC": st.column_config.NumberColumn(format="%.2f €"),
             "Taille": st.column_config.TextColumn(help="Taille telle qu'écrite sur la facture (convertie en FR à l'étape 3 si besoin)"),
+            "Couleur": st.column_config.TextColumn(help="Couleur lue dans la colonne Couleur du modèle : placée en fin de titre, "
+                                                        "prioritaire sur la couleur du nom. Vide = couleur cherchée dans la description."),
             "Alertes": st.column_config.TextColumn(help="Détectées à l'extraction (non modifiables)"),
         },
     )

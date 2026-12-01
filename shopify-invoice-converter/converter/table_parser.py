@@ -901,6 +901,18 @@ def _build_items(
     used |= {id(w) for _, _, words in pairs for w in words}
     used |= {id(w) for ln in grid_lines if grid_row(ln) for w in grid_row(ln)[1]}
 
+    # colonnes « Taille (une par ligne) » et « Couleur » : sur la ligne article, sinon ses lignes de suite ; jamais dans
+    # la désignation. Un mot à cheval sur la désignation (qui déborde jusqu'à la colonne suivante) lui reste.
+    for fld in ("size", "color"):
+        col = fields.get(fld)
+        if col is None:
+            continue
+        own = lambda ln: [w for w in ln.words if col.holds(w) and not any(d.holds(w) for d in desc_cols)]  # noqa: E731
+        words = next((ws for ln in [anchor, *extra] if ln not in grid_lines and (ws := [w for w in own(ln) if id(w) not in used])), [])
+        if not (fld == "size" and pairs):  # une répartition « taille / qté » trouvée malgré tout reste prioritaire
+            setattr(item, fld, " ".join(w.text for w in words))
+        used |= {id(w) for ln in ordered for w in own(ln)}
+
     for fld in NUMERIC_FIELDS:
         if fld not in fields:
             continue
