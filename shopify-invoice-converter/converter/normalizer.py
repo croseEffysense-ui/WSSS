@@ -6,9 +6,13 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .config import TAG_NEW, WEIGHT_DECK_G, WEIGHT_NORMAL_G
 from .models import LineItem
 from .sizes import Charts, convert_size
+
+# Paramètres fixes issus des règles métier
+TAG_NEW = "nouveautés"
+WEIGHT_NORMAL_G = 500  # 0.5 kg
+WEIGHT_DECK_G = 1000  # 1 kg
 
 SIZE_SINGLE_RE = re.compile(r"^(\d)?(XXS|XS|XXL|XL|S|M|L)$", re.I)  # 2M, 3L, 4XL -> M, L, XL
 SIZE_COMPOUND_RE = re.compile(r"^(JR/XS|XS/S|S/M|M/L|L/XL|XL/XXL)$", re.I)  # conservés tels quels
@@ -45,8 +49,9 @@ class Product:
 
 
 def slugify(text: str) -> str:
-    """Handle Shopify : minuscules, sans accents, tirets."""
-    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    """Handle Shopify et nom de fichier logo : minuscules, sans accents, tirets.
+    « Santa Cruz (Shiner) » -> « santa-cruz-shiner »."""
+    text = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode()
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 

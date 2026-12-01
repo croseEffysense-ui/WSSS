@@ -326,7 +326,7 @@ def mapping_targets(fld: str, label: str) -> list[str]:
     return [t for t in (normalize_label(p) for p in parts) if t]
 
 
-def _set_zones(columns: list[Column]) -> None:
+def set_zones(columns: list[Column]) -> None:
     columns.sort(key=lambda c: c.x0)
     for i, c in enumerate(columns):
         c.lo = (columns[i - 1].x1 + c.x0) / 2 if i else float("-inf")
@@ -335,7 +335,7 @@ def _set_zones(columns: list[Column]) -> None:
             c.hi = columns[i + 1].x0 if i + 1 < len(columns) else float("inf")
 
 
-def _merge_header(lines: list[Line]) -> list[Column]:
+def merge_header(lines: list[Line]) -> list[Column]:
     """Recolle un en-tête sur plusieurs lignes : « Prix » au-dessus de « Catalogue » -> « Prix Catalogue »."""
     columns: list[Column] = []
     for line in lines:
@@ -346,14 +346,6 @@ def _merge_header(lines: list[Line]) -> list[Column]:
             else:
                 columns.append(cell)
     return sorted(columns, key=lambda c: c.x0)
-
-
-def header_columns(lines: list[Line], mapping: Optional[dict[str, str]] = None) -> list[Column]:
-    """Colonnes (champs + zones) d'un en-tête choisi à la main (formulaire de création de modèle)."""
-    columns = _merge_header(lines)
-    assign_fields(columns, mapping)
-    _set_zones(columns)
-    return columns
 
 
 PRICE_FIELDS = {"unit_price_gross", "unit_price_net", "total", "public_price"}
@@ -395,7 +387,7 @@ def find_header(lines: list[Line], mapping: Optional[dict[str, str]] = None) -> 
                 break
             if size > 1 and block[-1].top - block[-2].bottom > 1.2 * block[-2].height:
                 break
-            columns = _merge_header(block)
+            columns = merge_header(block)
             assign_fields(columns, mapping)
             score = _header_score(columns)
             # à égalité, le bloc dont les libellés collent exactement au modèle (en-tête complet), puis le plus court
@@ -405,7 +397,7 @@ def find_header(lines: list[Line], mapping: Optional[dict[str, str]] = None) -> 
     if best is None:
         return None
     _, start, end, columns = best
-    _set_zones(columns)
+    set_zones(columns)
     return start, end, columns
 
 
@@ -1025,8 +1017,3 @@ def _build_items(
         out.append(variant)
     return out
 
-
-def parse_pdf_table(
-    pdf_bytes: bytes, mapping: Optional[dict[str, str]] = None, options: Optional[ParseOptions] = None,
-) -> tuple[list[LineItem], TableTrace]:
-    return parse_pages(extract_pages(pdf_bytes), mapping, options)

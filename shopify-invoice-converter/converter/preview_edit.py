@@ -11,7 +11,7 @@ from typing import Iterable
 
 import pandas as pd
 
-from .config import TAG_NEW
+from .normalizer import TAG_NEW
 
 # Valeurs imposées par Shopify (non configurables) : propositions des listes déroulantes
 BOOL_COLUMNS = ["Published on online store", "Charge tax", "Requires shipping", "Gift card"]

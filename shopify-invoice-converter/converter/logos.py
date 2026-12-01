@@ -10,12 +10,13 @@ from __future__ import annotations
 import hashlib
 import io
 import re
-import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 from PIL import Image, ImageDraw, ImageFont
+
+from .normalizer import slugify
 
 LOGO_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
 THUMB_SIZE = (320, 160)  # toutes les cartes de l'accueil ont la même image, quel que soit le format d'origine
@@ -33,12 +34,6 @@ class ModelCard:
     kind: str
     logo: str = ""  # nom de fichier déclaré dans la config (peut être vide)
     versions: int = 1  # versions utilisables du modèle (non archivées)
-
-
-def slugify(name: str) -> str:
-    """« Santa Cruz (Shiner) » -> « santa-cruz-shiner » (minuscules, sans accents, tirets)."""
-    s = unicodedata.normalize("NFKD", str(name or "")).encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9]+", "-", s).strip("-")
 
 
 def initials(name: str) -> str:

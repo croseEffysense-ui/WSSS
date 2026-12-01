@@ -175,17 +175,6 @@ def find_identifiers(text: str, own: Iterable[str] = ()) -> list[Identifier]:
     return found
 
 
-IDENTIFIER_RE = re.compile(r"\b(?:FR|DE|GB|IT|ES|BE|NL|LU|AT|PT|IE|DK|SE|PL)[0-9A-Z]{8,12}\b")
-
-
-def identifier_suggestions(text: str) -> list[str]:
-    """Ancienne liste simple (n° de TVA compacts et domaines e-mail, nôtres compris), venue de debug_ui.py.
-
-    Préférer supplier_identifiers : TVA espacées ou coupées, SIREN, et jamais nos propres identifiants."""
-    found = [m.group(0) for m in IDENTIFIER_RE.finditer(text or "")] + [m.group(1).lower() for m in EMAIL_DOMAIN_RE.finditer(text or "")]
-    return list(dict.fromkeys(f for f in found if any(ch.isdigit() for ch in f) or "." in f))
-
-
 def supplier_identifiers(text: str, own: Iterable[str] = ()) -> list[Identifier]:
     """Identifiants proposables comme « texte qui reconnaît le fournisseur » : TVA d'abord, jamais les nôtres."""
     order = {KIND_VAT: 0, KIND_SIREN: 1, KIND_DOMAIN: 2}

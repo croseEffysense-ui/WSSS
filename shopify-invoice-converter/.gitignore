@@ -10,3 +10,5 @@ venv/
 *.pdf
 output/
 logs/
+# Filet golden : sorties complètes des vraies factures, sur ce PC uniquement
+tests/golden/_local/

@@ -1,0 +1,134 @@
+"""Page « Paramètres Shopify » : menu des sections à gauche, section choisie à droite."""
+from __future__ import annotations
+
+import os
+from typing import Optional
+
+import streamlit as st
+
+from stockage.config import get_store, template_columns
+
+from .editeur_config import render_business_config, render_raw_json
+from .etat import (
+    S_CONVERT, S_DATA, S_HEALTH, S_SHEET, SETTINGS_SECTIONS, health_points, init_store, log, open_section,
+    read_secrets, ss,
+)
+from .onglets_diagnostic import render_diagnostics
+
+
+def _keep_section() -> None:
+    ss.settings_section = ss.w_section
+
+
+def _advanced_settings() -> None:
+    ss.opt_debug = st.toggle(
+        "🐞 Mode debug",
+        value=ss.opt_debug,
+        key="w_debug",
+        help="Affiche sous le PDF déposé tout ce que l'application en extrait (texte, colonnes, lignes, méthodes testées).",
+    )
+    st.divider()
+    st.markdown("**🧾 JSON brut de la configuration**")
+    render_raw_json()
+
+
+def _conversion_settings() -> None:
+    st.markdown("**💶 Prix de vente de secours**")
+    ss.opt_fallback_price = st.toggle(
+        "Calculer un prix quand le prix public TTC est absent de la facture",
+        value=ss.opt_fallback_price,
+        key="w_fallback_price",
+        help="Désactivé (recommandé) : un prix absent de la facture reste vide dans le CSV, il n'est jamais inventé.",
+    )
+    st.caption("Si activé : prix = coût × coefficient × (1 + TVA), avec une alerte sur chaque ligne concernée.")
+    c_coef, c_tva = st.columns(2)
+    ss.opt_coef = c_coef.number_input(
+        "Coefficient multiplicateur", 1.0, 10.0, float(ss.opt_coef), 0.1, key="w_coef", disabled=not ss.opt_fallback_price,
+    )
+    ss.opt_tva = c_tva.number_input(
+        "Taux de TVA (%)", 0.0, 30.0, float(ss.opt_tva), 0.5, key="w_tva", disabled=not ss.opt_fallback_price,
+    )
+    st.divider()
+    st.markdown("**🧩 Template Shopify (avancé)**")
+    st.caption("Fichier CSV dont les colonnes (et leur ordre) définissent le CSV généré. Par défaut : le template du dépôt.")
+    upload = st.file_uploader("Remplacer le template", type=["csv"], key="w_template")
+    if upload is not None:
+        ss.opt_template, ss.opt_template_name = upload.getvalue(), upload.name
+    if ss.opt_template:
+        try:
+            st.success(f"Template personnalisé : **{ss.opt_template_name}** ({len(template_columns(ss.opt_template))} colonnes)")
+        except (OSError, ValueError) as exc:
+            st.error(f"Template illisible : {exc}")
+        if st.button("↩️ Revenir au template par défaut", key="w_template_reset"):
+            ss.opt_template, ss.opt_template_name = None, ""
+            st.rerun()
+    else:
+        st.caption(f"Template utilisé : template du dépôt ({len(template_columns())} colonnes).")
+
+
+def _storage_settings(store_error: Optional[str]) -> None:
+    if store_error:
+        st.error(f"Google Sheets indisponible : {store_error}")
+        st.caption("Mode de secours : fichiers JSON locaux. Le diagnostic ci-dessous localise le blocage.")
+        if st.button("🔁 Réessayer la connexion", help="Après correction des secrets ou du partage du Sheet"):
+            init_store.clear()
+            log.info("Nouvelle tentative de connexion demandée par l'utilisateur")
+            st.rerun()
+    active = get_store()
+    if active.url:
+        st.success(f"Connecté à {active.description}")
+        c_open, c_reload = st.columns(2)
+        c_open.link_button("📄 Ouvrir le Google Sheet", active.url, width="stretch")
+        if c_reload.button("🔄 Recharger", width="stretch", help="Relit le Google Sheet (utile après une modification directe)"):
+            active.refresh()
+            st.rerun()
+    elif not store_error:
+        st.info(f"{active.description}")
+        st.caption("Pour partager la config en équipe, connectez un Google Sheet (voir README).")
+    st.divider()
+    secrets, secrets_error = read_secrets()
+    render_diagnostics(secrets, dict(os.environ), secrets_error)
+
+
+def _health_settings() -> None:
+    st.caption(
+        "Points de la configuration métier à compléter ou à corriger (marques, types, Product Types, collections, "
+        "modèles de facture, tailles). Corrigez-les dans la section « 🗂️ Données métier » : ce diagnostic "
+        "se met à jour à chaque enregistrement."
+    )
+    st.button("🗂️ Ouvrir les données métier", on_click=open_section, args=(S_DATA,), key="health-to-data")
+    health, error = health_points()
+    if error:
+        st.error(f"Configuration illisible : {error}")
+        return
+    if not health:
+        st.success("Configuration complète ✅")
+        return
+    st.warning(f"**{len(health)} point(s) de configuration à compléter**")
+    st.markdown("\n".join(f"- {h}" for h in health))
+
+
+def render_settings(store_error: Optional[str]) -> None:
+    """Page Paramètres Shopify : menu des sections à gauche, section choisie à droite."""
+    health, error = health_points()
+    count = " ⚠️" if error else (f" ({len(health)})" if health else "")
+    if ss.get("w_section") not in SETTINGS_SECTIONS:  # widget oublié après un changement de page
+        ss.w_section = ss.settings_section
+    c_menu, c_body = st.columns([1, 4], gap="large")
+    with c_menu, st.container(border=True):
+        st.radio(
+            "Section", list(SETTINGS_SECTIONS), key="w_section", on_change=_keep_section, label_visibility="collapsed",
+            format_func=lambda s: SETTINGS_SECTIONS[s] + (count if s == S_HEALTH else ""),
+        )
+    with c_body:
+        st.subheader(SETTINGS_SECTIONS[ss.settings_section])
+        if ss.settings_section == S_DATA:
+            render_business_config()
+        elif ss.settings_section == S_CONVERT:
+            _conversion_settings()
+        elif ss.settings_section == S_HEALTH:
+            _health_settings()
+        elif ss.settings_section == S_SHEET:
+            _storage_settings(store_error)
+        else:
+            _advanced_settings()

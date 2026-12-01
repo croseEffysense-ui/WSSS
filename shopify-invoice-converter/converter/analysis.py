@@ -51,12 +51,6 @@ def split_non_product_lines(items: list[LineItem]) -> tuple[list[LineItem], list
     return kept, [i for i in items if NON_PRODUCT_RE.match(i.description or "")]
 
 
-def drop_non_product_lines(items: list[LineItem]) -> tuple[list[LineItem], list[str]]:
-    """(lignes sans les frais de port/livraison, descriptions retirées)."""
-    kept, fees = split_non_product_lines(items)
-    return kept, [i.description for i in fees]
-
-
 def declared_units(text: str) -> Optional[int]:
     """Total d'unités écrit sur la facture (le dernier trouvé), ou None s'il n'y en a pas."""
     found = DECLARED_UNITS_RE.findall(text or "")

@@ -1,0 +1,363 @@
+"""Écran d'analyse d'une facture avec le modèle choisi : versions, contrôle du modèle, étapes 2 (lignes lues) et 3 (CSV)."""
+from __future__ import annotations
+
+import hashlib
+from datetime import date
+
+import streamlit as st
+
+from converter.analysis import AUTO, METHOD_TEMPLATE, Analysis, analyze
+from converter.breakdown import TypeCount, type_breakdown
+from converter.formats import archive_version, supplier_versions, version_caption
+from converter.model_check import ModelCheck, check_model
+from converter.models import df_to_items, items_to_df
+from converter.normalizer import normalize_item
+from converter.preview_edit import DISABLED_COLUMNS, SELECT_COLUMNS, dropdown_options, from_editable, to_editable
+from converter.shopify_builder import build_dataframe
+from converter.sizes import SIZE_SYSTEMS
+
+from stockage.config import load_json, save_json
+from stockage.sources import DOC_FORMATS, StorageError
+
+from .accueil import back_home, card_symbol, logo_image, pick_model
+from .assistant import WizardPdf, start_wizard
+from .debug import render_debug, render_supplier_section
+from .etat import WIZARD, AppData, log, ss
+
+SIZES_FROM_FORMAT = "Selon le format fournisseur"
+SIZES_FR = "FR / EU (aucune conversion)"
+NO_CHART = "—"
+TYPE_GRID_COLUMNS = 5  # cartes par ligne dans la répartition par type (étape 2)
+TYPE_CHART_MIN = 3  # graphique de la répartition proposé à partir de ce nombre de types
+
+PREVIEW_COLUMNS = [
+    "Title", "URL handle", "Vendor", "Type", "Tags", "SKU", "Barcode",
+    "Option1 name", "Option1 value", "Option2 name", "Option2 value",
+    "Price", "Cost per item", "Inventory quantity",
+]
+
+
+@st.cache_data(show_spinner=False)
+def _analyze(file_bytes: bytes, choice: str, profiles: dict[str, list[str]], templates: dict[str, dict],
+             versions: tuple[str, ...] = ()) -> Analysis:
+    """Analyse complète du PDF (toutes méthodes + traces pour le mode debug), mise en cache par contenu."""
+    return analyze(file_bytes, choice, profiles, templates, versions)
+
+
+def _size_settings(data: AppData, chosen, key: str) -> tuple[str, str]:
+    """(système des tailles du document, tableau par défaut) : d'après le modèle fournisseur, modifiables ici."""
+    template = data.templates.get(chosen.name, {}) if chosen.method == METHOD_TEMPLATE else {}
+    c_sys, c_chart = st.columns(2)
+    choice = c_sys.selectbox(
+        "Tailles du document",
+        [SIZES_FROM_FORMAT, SIZES_FR, *SIZE_SYSTEMS],
+        key=f"sizes-{key}",
+        help="Tailles US/UK converties en tailles françaises avec le tableau associé au type de produit "
+        "(Paramètres Shopify → Données métier → Tailles). Une taille écrite « US 9 » est toujours convertie ; S, M, L… jamais.",
+    )
+    system = {SIZES_FROM_FORMAT: template.get("size_system", ""), SIZES_FR: ""}.get(choice, choice)
+    options = [NO_CHART, *data.size_chart_names]
+    default = template.get("size_chart", "")
+    chart = c_chart.selectbox(
+        "Tableau de tailles si le type de produit n'en a pas",
+        options,
+        index=options.index(default) if default in options else 0,
+        key=f"chart-{key}",
+        disabled=not system,
+        help="Ex. « Chaussures » pour un fournisseur de chaussures dont les désignations ne disent pas « shoe ».",
+    )
+    if system:
+        st.caption(f"📏 Tailles **{system}** converties en tailles françaises à l'étape 3 (colonne Option1 value du CSV).")
+    return system, "" if chart == NO_CHART else chart
+
+
+# ----------------------------- Modèle choisi : versions et contrôle -----------------------------
+def _pick_version(key: str) -> None:
+    ss.model_version = key
+
+
+def _archive_version(name: str, version: int) -> None:
+    """« Archiver cette version » : masquée de l'accueil et de la détection, jamais supprimée (Paramètres pour la rétablir)."""
+    try:
+        save_json(DOC_FORMATS, archive_version(load_json(DOC_FORMATS), name, version))
+        log.info("Version %d du modèle « %s » archivée", version, name)
+        ss.model_version = ""
+    except (OSError, ValueError, StorageError) as exc:
+        ss.archive_error = f"Archivage impossible : {exc}"
+
+
+def _edit_model(name: str, pdf_name: str, data: bytes) -> None:
+    """« ✏️ Modifier ce modèle » : l'assistant s'ouvre avec ce modèle et la facture déjà déposée."""
+    start_wizard(name, WizardPdf(pdf_name, data))
+    ss.model = WIZARD
+
+
+def render_model_header(choice: str, cards, templates: dict[str, dict]) -> None:
+    """Rappel du modèle choisi (logo + nom) et retour à la grille des modèles."""
+    card = next((c for c in cards if c.name == choice), None)
+    c_logo, c_name, c_back = st.columns([1, 4, 1.4], vertical_alignment="center")
+    c_logo.image(logo_image(card.name, card.logo) if card else card_symbol("AUTO"), width="stretch")
+    c_name.subheader(f"Modèle : {choice}")
+    c_back.button("← Changer de modèle", width="stretch", on_click=back_home, key="back-home")
+    versions = supplier_versions(templates).get(choice, [])
+    if len(versions) > 1:
+        _render_versions(choice, versions, templates)
+
+
+def _render_versions(choice: str, versions: list[str], templates: dict[str, dict]) -> None:
+    """Choix de la version du modèle (automatique par défaut) et archivage d'une version."""
+    if ss.model_version not in versions:
+        ss.model_version = ""
+    options = ["", *versions]
+    labels = {"": "Automatique : la version qui lit le mieux la facture",
+              **{k: version_caption(templates[k], current=k == choice) for k in versions}}
+    c_pick, c_manage = st.columns([3, 2], vertical_alignment="bottom")
+    pick = c_pick.selectbox("Version du modèle", options, index=options.index(ss.model_version), format_func=labels.get,
+                            help="Un fournisseur qui change la présentation de ses factures a plusieurs versions de son modèle : "
+                                 "les anciennes restent utilisables pour ses anciennes factures.")
+    ss.model_version = pick
+    with c_manage.popover("🗂️ Archiver une version", width="stretch"):
+        st.caption("Une version archivée n'est plus proposée ni utilisée par la détection. Elle n'est pas supprimée : "
+                   "pour la rétablir, Paramètres Shopify → Données métier → Modèles de facture, colonne « Archivée ».")
+        for k in versions:
+            st.button(f"Archiver {labels[k]}", key=f"archive-{k}", on_click=_archive_version,
+                      args=(templates[k]["supplier"], templates[k]["version"]))
+    if ss.get("archive_error"):
+        st.error(ss.pop("archive_error"))
+
+
+def _render_model_check(check: ModelCheck, templates: dict[str, dict]) -> None:
+    """Contrôle du modèle choisi (n° de TVA, autre fournisseur reconnu) : informe, ne bloque jamais."""
+    getattr(st, check.level)(check.message)
+    if check.suggestion:
+        c_switch, c_info = st.columns([2, 3], vertical_alignment="center")
+        target = templates.get(check.suggestion, {})
+        if target.get("supplier") == ss.model:  # autre version du même modèle
+            c_switch.button(f"🔁 Utiliser la version v{target.get('version', 1)}", on_click=_pick_version,
+                            args=(check.suggestion,), key="switch-model")
+        else:
+            c_switch.button(f"🔁 Basculer sur le modèle « {check.suggestion} »", on_click=pick_model,
+                            args=(templates, check.suggestion), key="switch-model")
+        c_info.caption("Ou continuez avec votre choix : cette alerte ne bloque rien.")
+
+
+# ----------------------------- Analyse de facture -----------------------------
+def _drop_pdf() -> None:
+    ss.preloaded_pdf = None
+
+
+def _euros(amount: float) -> str:
+    return f"{amount:,.2f} €".replace(",", " ")
+
+
+def _render_type_breakdown(rows: list[TypeCount], units: int) -> None:
+    """Étape 2 : une carte par type présent dans la facture (calcul dans converter/breakdown.py)."""
+    if not rows:
+        return
+    total = sum(r.units for r in rows)
+    check = f"✅ somme = {total} unités" if total == units else f"❌ somme = {total} unités ≠ {units}"
+    st.markdown(f"**Répartition par type** · {len(rows)} type(s) · {check}")
+    for start in range(0, len(rows), TYPE_GRID_COLUMNS):
+        cols = st.columns(TYPE_GRID_COLUMNS)  # cases vides en fin de ligne : largeur des cartes constante
+        for col, r in zip(cols, rows[start : start + TYPE_GRID_COLUMNS]):
+            # Non reconnu en rouge ; reconnu sans Type Shopify en gris (déjà détaillé dans les alertes)
+            delta = "à configurer" if r.unknown else ("Type Shopify vide" if r.shopify_type_missing else None)
+            with col, st.container(border=True):
+                st.metric(f"{r.icon} {r.label}", r.units, delta=delta, delta_color="inverse" if r.unknown else "off",
+                          delta_arrow="off")
+                st.caption(f"{r.refs} réf. · {_euros(r.value)}")
+    if rows[0].unknown:
+        st.caption(
+            f"{rows[0].icon} {rows[0].refs} référence(s) sans type : ajoutez un mot-clé de leur désignation dans "
+            "Paramètres Shopify → Données métier → « 2 · Types de produit »."
+        )
+    if len(rows) >= TYPE_CHART_MIN:
+        with st.expander("📊 Graphique de la répartition"):
+            st.bar_chart({"Type": [f"{r.icon} {r.label}" for r in rows], "Unités": [r.units for r in rows]},
+                         x="Type", y="Unités", horizontal=True, sort="-Unités")
+
+
+def render_convert(choice: str, data: AppData) -> None:
+    templates, columns = data.templates, data.columns
+    upload = st.file_uploader("Facture / BL fournisseur (PDF)", type=["pdf"], key="invoice")
+    if upload is not None:  # gardée en session : survit au passage par l'accueil ou les Paramètres
+        ss.preloaded_pdf = WizardPdf(upload.name, upload.getvalue())
+    elif ss.get("preloaded_pdf"):  # facture reprise (assistant ou autre page) : le dépôt ci-dessus est vide
+        c_file, c_drop = st.columns([4, 1], vertical_alignment="center")
+        c_file.caption(f"📎 Facture en cours : **{ss.preloaded_pdf.name}**")
+        c_drop.button("🗑️ Retirer cette facture", width="stretch", on_click=_drop_pdf, key="drop-pdf")
+    pdf = ss.get("preloaded_pdf")  # la facture déposée ci-dessus, ou celle reprise de l'assistant
+    if not pdf:
+        st.info("👆 Déposez un PDF pour commencer. Le fichier reste sur cette session et n'est pas conservé.")
+        return
+
+    versions = supplier_versions(templates).get(choice, [])
+    forced = ss.model_version if ss.model_version in versions else ""
+    try:
+        with st.spinner("Analyse du PDF…"):
+            if forced:  # version imposée
+                analysis = _analyze(pdf.data, forced, data.profiles, templates)
+            else:  # version automatique : la meilleure lecture parmi les versions du modèle
+                analysis = _analyze(pdf.data, choice, data.profiles, templates, tuple(versions) if len(versions) > 1 else ())
+    except Exception as exc:  # noqa: BLE001 - dernier filet de sécurité UI
+        log.error("Erreur inattendue pendant l'analyse de %s : %s", pdf.name, exc, exc_info=True)
+        st.error(f"Erreur inattendue pendant l'analyse : {exc}")
+        return
+
+    if analysis.error:
+        st.error(analysis.error)
+    used = analysis.chosen.name if analysis.chosen and analysis.chosen.name in versions else (forced or choice)
+    if len(versions) > 1 and not analysis.error:
+        st.caption(f"📑 Facture lue avec la version **{version_caption(templates[used], current=used == choice)}** du modèle"
+                   + (" (choisie automatiquement)." if not forced else "."))
+    read_with = analysis.chosen.name if analysis.chosen else used  # en détection automatique aussi
+    forced_checks = (templates.get(read_with) or {}).get("forced_checks") or []
+    if forced_checks and not analysis.error:  # modèle enregistré en forçant un contrôle : rappelé à chaque usage
+        st.warning("⚠️ Ce modèle a été enregistré en **forçant** des contrôles de l'assistant. Vérifiez ces points sur "
+                   "cette facture :\n\n" + "\n".join(f"- {f}" for f in forced_checks))
+    if choice != AUTO:  # contrôle de sécurité : même analyse, détection automatique comprise
+        _render_model_check(check_model(used, templates, analysis), templates)
+    if used in templates:
+        st.button("✏️ Modifier ce modèle avec cette facture", key="edit-model", on_click=_edit_model,
+                  args=(used, pdf.name, pdf.data),
+                  help="Ouvre l'assistant : colonnes, n° de TVA, tailles… avec les contrôles avant enregistrement.")
+    if ss.opt_debug:
+        # bandeau « modèle utilisé » : réservé au mode debug (création et modification : l'assistant)
+        render_supplier_section(analysis, templates)
+        with st.expander("🐞 Debug de l'extraction", expanded=bool(analysis.error)):
+            render_debug(analysis, key=f"{pdf.name}-{pdf.size}")
+    if analysis.error:
+        return
+
+    chosen = analysis.chosen
+    st.subheader("Étape 2 · Vérifiez les lignes extraites")
+    st.caption(
+        f"Format utilisé : **{chosen.name}** ({chosen.describe()}) · Modifiez une cellule en double-cliquant, "
+        "ajoutez une ligne avec ➕ en bas, supprimez en cochant la ligne puis 🗑️."
+    )
+    edited = st.data_editor(
+        items_to_df(analysis.items),
+        num_rows="dynamic",
+        width="stretch",
+        key=f"editor-{pdf.name}-{pdf.size}-{chosen.name}",
+        disabled=["Alertes"],
+        column_config={
+            "SKU": st.column_config.TextColumn(required=True),
+            "Description": st.column_config.TextColumn(width="large"),
+            "Qté": st.column_config.NumberColumn(min_value=0, step=1, format="%d"),
+            "PU HT (brut)": st.column_config.NumberColumn(format="%.2f €"),
+            "PU Net": st.column_config.NumberColumn(format="%.2f €"),
+            "Total": st.column_config.NumberColumn(format="%.2f €"),
+            "Prix public TTC": st.column_config.NumberColumn(format="%.2f €"),
+            "Taille": st.column_config.TextColumn(help="Taille telle qu'écrite sur la facture (convertie en FR à l'étape 3 si besoin)"),
+            "Alertes": st.column_config.TextColumn(help="Détectées à l'extraction (non modifiables)"),
+        },
+    )
+
+    size_system, size_chart = _size_settings(data, chosen, f"{pdf.name}-{pdf.size}")
+    template = templates.get(chosen.name, {}) if chosen.method == METHOD_TEMPLATE else {}
+    try:
+        products = [
+            normalize_item(i, data.rules, data.type_mapping, data.collections, ss.opt_coef, ss.opt_tva, size_system,
+                           size_chart, data.size_charts, fallback_price=ss.opt_fallback_price,
+                           default_vendor=template.get("default_vendor", ""), default_type=template.get("default_type", ""))
+            for i in df_to_items(edited)
+        ]
+        df = build_dataframe(products, columns)
+    except (KeyError, ValueError) as exc:
+        st.error(f"Impossible de générer le CSV : {exc}")
+        return
+    if df.empty:
+        st.warning("Le tableau est vide : ajoutez au moins une ligne.")
+        return
+
+    issues = [{"SKU": p.sku, "Alerte": w} for p in products for w in p.warnings]
+    units, declared = sum(p.qty for p in products), analysis.declared_units
+    st.markdown("**Vue d'ensemble**")
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("Lignes lues", len(products), border=True)
+    m2.metric("Produits Shopify", df["URL handle"].nunique(), border=True)
+    m3.metric(
+        "Unités", units,
+        delta=None if declared is None else ("= facture" if declared == units else f"facture : {declared}"),
+        delta_color="off" if declared in (None, units) else "inverse",
+        border=True,
+    )
+    m4.metric("Valeur d'achat", _euros(sum((p.cost or 0) * p.qty for p in products)), border=True)
+    m5.metric("Alertes", len(issues), delta="à vérifier" if issues else "aucune", delta_color="inverse" if issues else "off",
+              border=True)
+
+    if declared is None:
+        st.caption(f"🔢 Total d'unités de la facture non trouvé dans le PDF : vérifiez à la main qu'il vaut {units}.")
+    elif declared == units:
+        st.success(f"🔢 Total d'unités rapproché : {units} lues = {declared} annoncées par la facture.")
+    else:
+        st.error(f"🔢 Écart de quantité : {units} unités lues, la facture en annonce {declared}. Vérifiez les lignes.")
+
+    _render_type_breakdown(type_breakdown(products, data.rules.get("product_types", [])), units)
+
+    if issues:
+        grouped: dict[str, list[str]] = {}
+        for i in issues:
+            grouped.setdefault(i["Alerte"], []).append(i["SKU"])
+        with st.expander(f"⚠️ {len(issues)} alerte(s) à vérifier ({len(grouped)} cause(s) différente(s))", expanded=True):
+            st.caption("Chaque cause est listée une seule fois, avec les produits concernés et ce qu'il faut faire.")
+            for msg, skus in grouped.items():
+                shown = ", ".join(dict.fromkeys(skus))
+                st.warning(f"{msg}\n\n**Produits concernés ({len(skus)})** : {shown}")
+
+    st.subheader("Étape 3 · Téléchargez le CSV")
+    show_all = st.toggle(f"Afficher les {len(columns)} colonnes du template", value=False)
+    st.caption(
+        "✏️ Cliquez sur une cellule pour la modifier : les listes déroulantes (marque, type, tags, options, statut…) "
+        "viennent de la configuration. Le CSV téléchargé reprend vos modifications. "
+        "Si vous changez l'étape 2, les modifications de cette étape sont réinitialisées."
+    )
+    opts = dropdown_options(df, data.rules, data.type_mapping, data.collections, data.size_charts)
+    cfg: dict = {c: st.column_config.TextColumn(c) for c in df.columns}
+    for col in SELECT_COLUMNS:
+        if col in df.columns:
+            cfg[col] = st.column_config.SelectboxColumn(col, options=opts[col], width="medium" if col in ("Vendor", "Type") else "small")
+    if "Tags" in df.columns:
+        cfg["Tags"] = st.column_config.MultiselectColumn("Tags", options=opts["Tags"], width="large")
+    for col in ("Price", "Cost per item"):
+        if col in df.columns:
+            cfg[col] = st.column_config.NumberColumn(col, min_value=0, step=0.01, format="%.2f")
+    for col in ("Inventory quantity", "Weight value (grams)"):
+        if col in df.columns:
+            cfg[col] = st.column_config.NumberColumn(col, min_value=0, step=1, format="%d")
+    if "Title" in df.columns:
+        cfg["Title"] = st.column_config.TextColumn("Title", width="large")
+    base_hash = hashlib.md5(df.to_csv(index=False).encode("utf-8")).hexdigest()
+    edited_df = st.data_editor(
+        to_editable(df),
+        width="stretch",
+        hide_index=True,
+        num_rows="fixed",
+        disabled=[c for c in DISABLED_COLUMNS if c in df.columns],
+        column_order=list(df.columns) if show_all else [c for c in PREVIEW_COLUMNS if c in df.columns],
+        column_config=cfg,
+        key=f"preview-{pdf.name}-{pdf.size}-{base_hash}",
+    )
+    df = from_editable(edited_df, list(df.columns))
+    # Type obligatoire : un produit sans Type doit être signalé AVANT de générer le CSV (Type éventuellement modifié ci-dessus)
+    first_rows = df[df["Title"].astype(str).str.strip() != ""] if "Title" in df.columns else df.iloc[0:0]
+    untyped = sorted(set(first_rows.loc[first_rows["Type"].astype(str).str.strip() == "", "Title"])) if "Type" in df.columns else []
+    confirmed = True
+    if untyped:
+        st.warning(
+            f"**{len(untyped)} produit(s) sans Type Shopify** : choisissez un Type dans le tableau ci-dessus, complétez "
+            "« 2 · Types de produit » et « 5 · Type Shopify » (Paramètres Shopify → Données métier), "
+            "ou confirmez pour télécharger quand même."
+        )
+        with st.expander("Voir les produits sans Type"):
+            st.markdown("\n".join(f"- {t}" for t in untyped))
+        confirmed = st.checkbox("Je confirme : télécharger avec des Types vides", key=f"untyped-{pdf.name}-{pdf.size}")
+    st.download_button(
+        "📥 Télécharger le CSV Shopify",
+        data=df.to_csv(index=False).encode("utf-8"),
+        file_name=f"shopify_import_{date.today():%Y-%m-%d}.csv",
+        mime="text/csv",
+        type="primary",
+        disabled=not confirmed,
+    )

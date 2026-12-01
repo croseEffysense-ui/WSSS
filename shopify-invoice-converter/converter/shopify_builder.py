@@ -5,8 +5,9 @@ from collections import OrderedDict
 
 import pandas as pd
 
-from .config import WEIGHT_UNIT
 from .normalizer import Product
+
+WEIGHT_UNIT = "kg"  # paramètre fixe issu des règles métier
 
 
 def consolidate(products: list[Product]) -> list[Product]:

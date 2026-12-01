@@ -8,42 +8,27 @@ Application Streamlit qui convertit un PDF fournisseur (facture ou bon de livrai
 **Nouveau fournisseur** : case « ➕ Créer un nouveau modèle ». Un assistant en 6 écrans (facture exemple → fournisseur et n° de TVA → colonnes du tableau, avec un aperçu de la page → tailles → vérification chiffrée → enregistrement) propose le modèle tout seul et bloque l'enregistrement tant que la facture n'est pas lue correctement (total HT, unités, pages, lignes oubliées, n° de TVA). Une 2ᵉ facture du même fournisseur peut confirmer le modèle. En cas d'échec, « 🆘 Je n'y arrive pas » télécharge un dossier de diagnostic (anonymisable) à envoyer à l'administrateur. « ✏️ Modifier ce modèle avec cette facture » (écran d'analyse) rouvre l'assistant sur un modèle existant. Les logos s'ajoutent dans `assets/logos/<nom-du-fournisseur>.png` (sinon : initiales).
 
 ## Lancer
+Sous Windows : double-cliquer sur `Demarrer.bat` (prépare l'environnement Python puis ouvre l'application). Sinon :
 ```bash
-python -m venv .venv && source .venv/bin/activate
+python -m venv .venv && source .venv/bin/activate   # Windows : .venv\Scripts\activate
 pip install -r requirements.txt
 streamlit run app.py
-pytest            # tests
+pytest                      # tous les tests (~2 min 30)
+pytest -m "not golden"      # passe rapide, sans le filet golden
 ```
 
 ## Structure
 ```
-app.py                      # interface Streamlit (accueil : choix du modèle, puis analyse de la facture)
-assets/logos/               # logos des fournisseurs (nom = slug du fournisseur, ex. vans-vf-france.png)
-converter/
-  storage.py                # backends de config : JSON local / Google Sheets
-  logs.py / diagnostics.py  # journalisation (secrets masqués) / diagnostic pas à pas
-  analysis.py               # essaie toutes les méthodes de lecture et retient la plus cohérente
-  table_parser.py           # lecture par colonnes (position des mots + en-têtes du tableau)
-  pdf_parser.py             # lecture « colonnes de fin de ligne » (SKU AAA-BBB-1234)
-  debug_ui.py               # mode debug : ce que l'app lit dans le PDF
-  template_wizard_ui.py     # assistant « Créer / Modifier un modèle » (6 écrans)
-  template_builder.py       # proposition automatique d'un modèle (proposer puis mesurer)
-  identifiers.py / quality.py  # n° de TVA du fournisseur / contrôles avant enregistrement
-  page_image.py / diagnostic_bundle.py  # aperçu annoté / dossier de diagnostic
-  normalizer.py             # règles métier : marque, type, titre, options, prix, poids
-  shopify_builder.py        # lignes -> CSV (colonnes du template, variantes, consolidation)
-  logos.py                  # cartes de l'accueil, résolution des logos, pastille d'initiales
-  model_check.py            # contrôle du modèle choisi (n° de TVA, autre fournisseur reconnu)
-  formats.py                # formats de factures par fournisseur (colonnes, validation)
-  config.py / models.py
-config/                     # À COMPLÉTER (voir ci-dessous)
-  product_rules.json        # marques, couleurs, mots-clés de types
-  product_type_mapping.json # type_key -> Product Type Shopify exact
-  collections.json          # liste blanche des collections
-  supplier_formats.json     # formats de factures / BL par fournisseur
+app.py          # point d'entrée Streamlit
+converter/      # cœur métier, sans Streamlit : lecture des PDF, règles, CSV
+stockage/       # configuration (JSON local ou Google Sheets), journal, diagnostic de connexion
+interface/      # pages Streamlit : accueil, analyse, assistant, Paramètres Shopify
+config/         # règles métier (JSON) ; aussi graine de départ du Google Sheet
+assets/         # logos des fournisseurs (assets/logos/) et du shop (assets/brand/)
 data/product_template.csv   # template Shopify (ordre des colonnes)
-tests/
+tests/          # tests par domaine + filet golden (voir DOCUMENTATION.md § 6)
 ```
+Rôle de chaque fichier, dépendances et guide de modification : `DOCUMENTATION.md`.
 
 ## Lecture des factures
 La **détection automatique** essaie, dans cet ordre de préférence :
@@ -53,7 +38,7 @@ La **détection automatique** essaie, dans cet ordre de préférence :
 
 **🐞 Mode debug** (Paramètres Shopify → Avancé) : sous le PDF déposé, on voit les méthodes testées, les colonnes détectées, le rôle de chaque ligne (en-tête, article, suite, pied, ignorée) et pourquoi, le texte brut et les coordonnées des mots.
 
-**Modèle fournisseur** : après chaque dépôt, un bandeau 🏷️ indique le modèle fournisseur utilisé (et le texte qui l'a fait reconnaître), ou qu'aucun modèle ne correspond. Juste dessous, **➕ Créer un modèle fournisseur à partir de ce PDF** (ou **✏️ Modifier le modèle**) permet de choisir la ligne d'en-tête, d'associer chaque information à une colonne, de vérifier l'aperçu, de choisir l'identifiant parmi les n° de TVA / domaines e-mail trouvés dans le PDF, puis d'enregistrer.
+**Modèle fournisseur** : en mode debug, un bandeau 🏷️ indique le modèle fournisseur utilisé (et le texte qui l'a fait reconnaître), ou qu'aucun modèle ne correspond. Pour créer ou corriger un modèle : l'assistant (« ➕ Créer un nouveau modèle » sur la grille, ou « ✏️ Modifier ce modèle avec cette facture » sur l'écran d'analyse).
 
 Les factures **sans colonne Qté** dont les quantités sont dans une grille sous chaque article (`Taille: 5 5.5 6…` puis `Quantité: 2 2 1…`, ex. Encore) sont lues aussi : chaque quantité est associée à la taille au-dessus d'elle, une ligne par taille (les quantités 0 sont ignorées). Dans un modèle, la description peut réunir plusieurs colonnes : `Description = Produit + Couleur`.
 
@@ -75,7 +60,7 @@ Limite : les PDF scannés (images sans texte) demandent un OCR préalable.
 
 **Colonnes de fin de ligne** : un format décrit les colonnes chiffrées de la fin d'une ligne article, **de gauche à droite** (jusqu'à 5 : Qté, PU HT (brut), PU Net, Total, Prix public TTC ; la Qté est obligatoire).
 
-**Paramètres Shopify → Données métier → Modèles de facture** : ajoutez une ligne par fournisseur (nom + *Colonne 1…5*), modifiez ou supprimez-en, puis **💾 Enregistrer**. Les formats enregistrés forment la grille de l'accueil (dans l'ordre de la config) et alimentent la détection automatique. Les 4 formats fournis sont des exemples : renommez-les au nom de vos fournisseurs.
+**Paramètres Shopify → Données métier → Modèles de facture** : ajoutez une ligne par fournisseur (nom + *Colonne 1…5*), modifiez ou supprimez-en, puis **💾 Enregistrer**. Les formats enregistrés forment la grille de l'accueil (dans l'ordre de la config) et alimentent la détection automatique.
 
 **Logo** : champ facultatif `logo` de chaque format (colonne `logo` de l'onglet `supplier_formats`) = nom du fichier dans `assets/logos/` (.png, .jpg, .webp). Vide ou absent : le fichier nommé d'après le fournisseur (`Santa Cruz (Shiner)` → `santa-cruz-shiner.jpg`), sinon une pastille avec ses initiales. Les logos sont recadrés automatiquement au même format.
 
@@ -120,10 +105,13 @@ Par défaut la config vit dans `config/*.json`. Pour la partager en équipe et l
 | `brands` | `brand` | Marques reconnues |
 | `colors` | `color` | Couleurs reconnues |
 | `product_types` | `keywords`, `type_key`, `kind`, `label` | Règles de détection (mots-clés séparés par des virgules ; `kind` = deck, wheel, apparel, cap, other) |
-| `settings` | `key`, `value` | Réglages (`sized_numeric_kinds`) |
+| `settings` | `key`, `value` | Réglages (`sized_numeric_kinds`, `own_identifiers`) |
 | `type_mapping` | `type_key`, `product_type` | Association → Product Type Shopify exact |
 | `collections_allowed` | `collection` | Liste blanche |
 | `collections_by_type` | `type_key`, `collection` | Type → collection |
+| `collections_by_brand` | `brand`, `collection` | Marque → collection |
+| `title_ignore` | `word` | Mots retirés des titres |
+| `size_conversions` | `chart`, `system`, `from`, `to` | Tableaux de tailles US/UK → FR |
 | `supplier_formats` | `name`, `columns`, `notes` (+ `match`, `table` pour les modèles par en-têtes, ajoutées automatiquement à l'enregistrement) | Formats de factures par fournisseur |
 
 Vous pouvez éditer **dans le Sheet** (nouvelles lignes, suppression, modification ; l'ordre des colonnes est libre, ne renommez pas les en-têtes) **ou dans l'app** (Paramètres Shopify → Données métier). L'app relit le Sheet toutes les ~30 s, ou immédiatement via **🔄 Recharger**.

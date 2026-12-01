@@ -22,11 +22,11 @@ from .formats import TABLE_FIELDS, normalize_label, supplier_in_text
 from .identifiers import KIND_DOMAIN, Identifier, supplier_identifiers
 from .models import LineItem
 from .quality import (
-    LINE_ABS_TOL, LINE_REL_TOL, PrintedTotal, _close, best_total, fees, line_total, printed_totals,
+    LINE_ABS_TOL, LINE_REL_TOL, PrintedTotal, amounts_close, best_total, fees, line_total, printed_totals,
 )
 from .table_parser import (
     BARCODE_RE, FOOTER_RE, ROLE_CONT, ROLE_FOOTER, ROLE_ITEM, SIZE_PAIR_RE, SKU_TOKEN_RE, Column, Line, ParseOptions, TableTrace,
-    NUMERIC_FIELDS, _merge_header, _set_zones, assign_fields, cells, find_header, grid_row, parse_amount, parse_pages,
+    NUMERIC_FIELDS, assign_fields, cells, find_header, grid_row, merge_header, parse_amount, parse_pages, set_zones,
 )
 
 METHOD_LABELS = "en-têtes reconnus"
@@ -94,7 +94,7 @@ class Evaluation:
         units_ok = int(declared is not None and declared == sum(i.qty for i in items))
         clean = sum(1 for i in items if not i.warnings)
         arithmetic = sum(1 for i in items if i.qty and i.unit_price_net is not None and i.total is not None
-                         and _close(i.qty * i.unit_price_net, i.total, LINE_ABS_TOL, LINE_REL_TOL))
+                         and amounts_close(i.qty * i.unit_price_net, i.total, LINE_ABS_TOL, LINE_REL_TOL))
         return int(self.total is not None), units_ok, clean, arithmetic, len(items)
 
 
@@ -199,11 +199,11 @@ def header_choices(pages: list[list[Line]]) -> list[tuple[HeaderChoice, list[Col
                     break
                 if size > 1 and block[-1].top - block[-2].bottom > 1.2 * block[-2].height:
                     break
-                columns = _merge_header(block)
+                columns = merge_header(block)
                 if len(columns) < 3:
                     continue
                 assign_fields(columns)
-                _set_zones(columns)
+                set_zones(columns)
                 below = lines[i + size : i + size + 8]
                 aligned = _aligned(columns, below)
                 if aligned < 2:
@@ -599,8 +599,8 @@ def column_infos(columns: list[Column], lines: list[Line], examples: int = 3) ->
 def header_columns_for(pages: list[list[Line]], choice: HeaderChoice) -> list[Column]:
     """Colonnes d'un en-tête choisi par l'utilisateur, champs déduits des valeurs (assistant : « l'en-tête n'est pas le bon »)."""
     block = pages[choice.page - 1][choice.start : choice.start + choice.size]
-    columns = _merge_header(block)
-    _set_zones(columns)
+    columns = merge_header(block)
+    set_zones(columns)
     data = _data_lines(pages, choice.page, choice.start + choice.size)
     infer_fields(columns, data)
     extend_description(columns, data)

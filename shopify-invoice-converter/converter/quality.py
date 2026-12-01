@@ -182,13 +182,13 @@ def printed_totals(text: str) -> list[PrintedTotal]:
     return out
 
 
-def _close(a: float, b: float, abs_tol: float, rel_tol: float) -> bool:
+def amounts_close(a: float, b: float, abs_tol: float, rel_tol: float) -> bool:
     return abs(a - b) <= max(abs_tol, rel_tol * abs(b))
 
 
 def best_total(totals: list[PrintedTotal], expected: float) -> Optional[PrintedTotal]:
     """Total imprimé qui correspond au total calculé (HT de préférence, puis le dernier imprimé) ; None si aucun."""
-    matching = [t for t in totals if _close(expected, t.value, TOTAL_ABS_TOL, TOTAL_REL_TOL)]
+    matching = [t for t in totals if amounts_close(expected, t.value, TOTAL_ABS_TOL, TOTAL_REL_TOL)]
     order = {KIND_HT: 0, KIND_OTHER: 1, KIND_TTC: 2, KIND_TAX: 3}
     if not matching:
         return None
@@ -356,7 +356,7 @@ def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str 
     elif missing:
         checks.append(Check("total", "Total HT", STATUS_BLOCKING, f"{missing} ligne(s) sans total ni prix : impossible de comparer au total imprimé"))
     else:
-        ok = _close(computed, printed_total, TOTAL_ABS_TOL, TOTAL_REL_TOL)
+        ok = amounts_close(computed, printed_total, TOTAL_ABS_TOL, TOTAL_REL_TOL)
         checks.append(Check(
             "total", "Total HT", STATUS_OK if ok else STATUS_BLOCKING,
             f"lignes = {computed:.2f} €{fee_txt}, facture = {printed_total:.2f} €" + ("" if ok else f" (écart {computed - printed_total:+.2f} €)"),
@@ -401,7 +401,7 @@ def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str 
 
     # Qté × PU Net ≈ Total
     full = [i for i in items if i.qty and i.unit_price_net is not None and i.total is not None]
-    good = sum(1 for i in full if _close(i.qty * i.unit_price_net, i.total, LINE_ABS_TOL, LINE_REL_TOL))
+    good = sum(1 for i in full if amounts_close(i.qty * i.unit_price_net, i.total, LINE_ABS_TOL, LINE_REL_TOL))
     if full:
         status = STATUS_OK if good == len(full) else STATUS_WARNING if good >= MIN_ARITHMETIC_RATIO * len(full) else STATUS_BLOCKING
         checks.append(Check("arithmetic", "Qté × PU Net = Total", status, _ratio(good, len(full))))
