@@ -18,10 +18,10 @@ def render_preferences() -> None:
                           format_func=THEMES.get, key="w_theme")
         st.caption("Choix mémorisé sur cet ordinateur, dans ce navigateur.")
         # Le thème s'applique en rechargeant la page : le travail en cours de la session est perdu
-        if choice != current and (ss.get("preloaded_pdf") or ss.get("wiz")):
+        if ss.get("preloaded_pdf") or ss.get("wiz"):
             st.warning("La page va se recharger : la facture déposée et l'assistant en cours seront à reprendre.")
-        st.button("Appliquer ce thème", type="primary", disabled=choice == current, on_click=request_theme,
-                  args=(choice,), key="apply-theme")
+        # Toujours actif : la case pré-cochée n'est qu'une estimation (le choix est gardé par le navigateur)
+        st.button("Appliquer ce thème", type="primary", on_click=request_theme, args=(choice,), key="apply-theme")
     with c_account, st.container(border=True, key="ws-card-prefs-account"):
         st.markdown("#### 👤 Compte")
         st.info("Bientôt : connexion pour retrouver vos préférences sur tous les postes.")

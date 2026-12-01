@@ -19,8 +19,11 @@ from .etat import ss
 # Choix du thème (valeurs attendues par Streamlit) -> libellé affiché dans la vue Préférences
 THEMES = {"Light": "☀️ Clair", "Dark": "🌙 Sombre", "System": "💻 Comme l'ordinateur"}
 DEFAULT_THEME = "Light"
-# Cookie qui donne à Python le thème choisi : Streamlit le garde dans le navigateur, hors de portée de Python
+# Le choix vit dans le navigateur (stockage de Streamlit). Le cookie n'est qu'un indice pour pré-cocher la vue
+# Préférences : rien ne dépend de lui, car il n'arrive pas toujours jusqu'à Python (hébergement, navigateur strict)
 THEME_COOKIE = "ws_theme"
+# Marqueur posé une fois par navigateur : le thème Clair n'est imposé qu'au tout premier passage
+INIT_MARK = "ws-theme-init"
 
 # Couleurs reprises par le CSS, alignées sur config.toml. `focus` : contour clavier (≥ 3:1 sur le fond)
 PALETTES = {
@@ -39,13 +42,10 @@ def _vars(palette: dict[str, str]) -> str:
     return " ".join(f"--ws-{name}: {value};" for name, value in palette.items())
 
 
-def _css(choice: str) -> str:
-    """Feuille de style ; les variables --ws-* suivent le thème choisi (« Système » : selon l'ordinateur)."""
-    if choice == "System":
-        root = (f":root {{ {_vars(PALETTES['light'])} }}\n"
-                f"@media (prefers-color-scheme: dark) {{ :root {{ {_vars(PALETTES['dark'])} }} }}")
-    else:
-        root = f":root {{ {_vars(PALETTES['dark' if choice == 'Dark' else 'light'])} }}"
+def _css() -> str:
+    """Feuille de style ; les variables --ws-* suivent le thème affiché (attribut data-ws-theme posé par _WATCH_JS)."""
+    root = (f":root {{ {_vars(PALETTES['light'])} }}\n"
+            f':root[data-ws-theme="dark"] {{ {_vars(PALETTES["dark"])} }}')
     return f"""
 <style>
 {root}
@@ -149,9 +149,11 @@ def _css(choice: str) -> str:
 
 # ----------------------------- Choix du thème -----------------------------
 def theme_choice() -> str:
-    """Thème choisi sur ce navigateur (Light, Dark ou System), lu dans le cookie ; Clair par défaut."""
+    """Thème à pré-cocher dans Préférences : le cookie s'il est arrivé, sinon le thème affiché, sinon Clair."""
     value = st.context.cookies.get(THEME_COOKIE)
-    return value if value in THEMES else DEFAULT_THEME
+    if value in THEMES:
+        return value
+    return "Dark" if st.context.theme.type == "dark" else DEFAULT_THEME
 
 
 def request_theme(choice: str) -> None:
@@ -168,38 +170,51 @@ def _theme_script(body: str) -> None:
     """
     script = f"""<script>(() => {{
       const key = `stActiveTheme-${{window.location.pathname}}-v2`;
-      const remember = (v) => {{ document.cookie = `{THEME_COOKIE}=${{v}}; path=/; max-age=31536000; SameSite=Lax`; }};
+      const store = window.localStorage;
       {body}
     }})();</script>"""
     with st.container(key="ws-theme-js"):
         st.html(script, unsafe_allow_javascript=True)
 
 
-def _sync_theme() -> None:
-    """Une fois par session : premier passage sur ce navigateur (pas de cookie) -> thème Clair imposé.
+# Premier passage sur ce navigateur : thème Clair imposé une seule fois. Streamlit enregistre de lui-même
+# « System » au premier chargement, d'où un marqueur propre à l'app. Il est posé avant le rechargement :
+# jamais deux rechargements de suite ; si le stockage est bloqué, rien n'est rechargé.
+_FIRST_VISIT_JS = f"""
+      try {{
+        if (!store.getItem("{INIT_MARK}")) {{
+          let current = null;
+          try {{ current = JSON.parse(store.getItem(key)); }} catch (e) {{}}
+          store.setItem("{INIT_MARK}", "1");
+          store.setItem(key, JSON.stringify("{DEFAULT_THEME}"));
+          const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+          if (current === "Dark" || (current !== "{DEFAULT_THEME}" && dark)) {{ window.location.reload(); return; }}
+        }}
+      }} catch (e) {{}}
+"""
 
-    Streamlit enregistre de lui-même « System » au premier chargement : c'est donc l'absence du cookie, et non du
-    thème enregistré, qui signale le premier passage. La page n'est rechargée que si l'affichage n'est pas déjà
-    clair ; le cookie étant posé avant, il n'y a jamais deux rechargements de suite.
-    """
-    if ss.get("_theme_synced") or st.context.cookies.get(THEME_COOKIE) in THEMES:
-        return
-    ss["_theme_synced"] = True
-    _theme_script(f"""
-      let current = null;
-      try {{ current = JSON.parse(window.localStorage.getItem(key)); }} catch (e) {{}}
-      try {{ window.localStorage.setItem(key, JSON.stringify("{DEFAULT_THEME}")); }} catch (e) {{ return; }}
-      remember("{DEFAULT_THEME}");
-      const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-      if (current === "Dark" || (current !== "{DEFAULT_THEME}" && dark)) window.location.reload();
-    """)
+# Thème réellement affiché, déduit de la couleur de fond de l'app et recopié sur <html data-ws-theme="…"> :
+# le CSS suit ainsi tous les changements (Préférences, menu ⋮ de Streamlit, mode de l'ordinateur).
+# Vérifié toutes les 0,7 s (coût négligeable), une seule surveillance par onglet.
+_WATCH_JS = r"""
+      if (!window.__wsThemeWatch) {
+        const detect = () => {
+          const app = document.querySelector('[data-testid="stApp"]') || document.body;
+          const rgb = (getComputedStyle(app).backgroundColor.match(/\d+/g) || [255, 255, 255]).map(Number);
+          const light = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255 > 0.5;
+          document.documentElement.dataset.wsTheme = light ? "light" : "dark";
+        };
+        detect();
+        window.__wsThemeWatch = window.setInterval(detect, 700);
+      }
+"""
 
 
 def _switch_theme(choice: str) -> None:
     """Enregistre le thème choisi dans le navigateur puis recharge la page pour l'appliquer."""
     _theme_script(f"""
-      try {{ window.localStorage.setItem(key, JSON.stringify("{choice}")); }} catch (e) {{}}
-      remember("{choice}");
+      try {{ store.setItem("{INIT_MARK}", "1"); store.setItem(key, JSON.stringify("{choice}")); }} catch (e) {{}}
+      document.cookie = "{THEME_COOKIE}={choice}; path=/; max-age=31536000; SameSite=Lax";
       window.location.reload();
     """)
 
@@ -210,8 +225,8 @@ def apply_theme() -> None:
     if pending in THEMES:
         _switch_theme(pending)
     else:
-        _sync_theme()
-    st.html(_css(theme_choice()))  # uniquement du <style> : Streamlit ne lui réserve aucune place
+        _theme_script(_FIRST_VISIT_JS + _WATCH_JS)
+    st.html(_css())  # uniquement du <style> : Streamlit ne lui réserve aucune place
 
 
 # ----------------------------- Tableaux éditables -----------------------------
