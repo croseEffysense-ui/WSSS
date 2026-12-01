@@ -1,4 +1,4 @@
-streamlit>=1.50
+streamlit==1.66.1  # version fixée : les sélecteurs CSS de interface/theme.py y ont été vérifiés
 gspread>=6.0
 pandas>=2.0
 pypdf>=4.0

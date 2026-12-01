@@ -22,7 +22,7 @@ def render_landing() -> None:
     """Accueil : deux grandes entrées, l'analyse de facture et les paramètres."""
     st.write("")
     c_analyze, c_settings = st.columns(2, gap="large")
-    with c_analyze, st.container(border=True):
+    with c_analyze, st.container(border=True, key="ws-card-landing-analyze"):
         st.markdown("## 🧾 Analyser une facture")
         st.markdown("Choisissez le fournisseur, déposez le PDF, vérifiez les lignes, téléchargez le CSV prêt à importer.")
         if ss.model == WIZARD:  # travail en cours : « Analyser une facture » y ramène
@@ -34,7 +34,7 @@ def render_landing() -> None:
             st.caption(f"En cours : modèle **{ss.model}**{pdf}.")
         st.button("Analyser une facture →", type="primary", width="stretch", on_click=go, args=(ANALYZE,),
                   key="landing-analyze")
-    with c_settings, st.container(border=True):
+    with c_settings, st.container(border=True, key="ws-card-landing-settings"):
         st.markdown("## ⚙️ Paramètres Shopify")
         st.markdown("Familles de produits, marques, collections, tailles, Google Sheet, diagnostic et réglages.")
         health, error = health_points()
@@ -118,7 +118,8 @@ def render_home(cards, templates: dict[str, dict]) -> None:
     for start in range(0, len(entries), GRID_COLUMNS):
         cols = st.columns(GRID_COLUMNS)  # cases vides en fin de ligne : largeur des cartes constante
         for n, (col, (image, label, callback, args)) in enumerate(zip(cols, entries[start : start + GRID_COLUMNS]), start=start):
-            with col, st.container(border=True):
+            # Clé `ws-card-home-…` : carte cliquable mise en relief par interface/theme.py
+            with col, st.container(border=True, key=f"ws-card-home-{n}"):
                 st.image(image, width="stretch")
                 st.button(label, key=f"home-card-{n}", width="stretch", on_click=callback, args=args)
 

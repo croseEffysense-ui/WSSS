@@ -19,23 +19,32 @@ from stockage.journal import setup_logging
 
 from interface.accueil import back_home, render_home, render_landing, render_suppliers, use_model
 from interface.assistant import render_wizard
-from interface.bandeau import render_breadcrumb, render_header
-from interface.etat import HOME, S_DATA, SETTINGS, SUPPLIERS, WIZARD, AppData, init_session, init_store, open_section, ss
+from interface.bandeau import render_breadcrumb, render_header, render_prefs_button
+from interface.etat import HOME, PREFS, S_DATA, SETTINGS, SUPPLIERS, WIZARD, AppData, init_session, init_store, open_section, ss
 from interface.page_analyse import render_convert, render_model_header
 from interface.page_parametres import render_settings
+from interface.page_preferences import render_preferences
+from interface.theme import apply_theme
 
 setup_logging()  # idempotent : console + fichier logs/ + tampon mémoire affiché dans l'interface
 log = logging.getLogger("converter.app")
 
 st.set_page_config(page_title="Wall Street Skateshop Shopify Tools", page_icon="🛍️", layout="wide")
+apply_theme()  # thème choisi et feuille de style commune (interface/theme.py)
 
 init_session()
 store, store_error = init_store()
 set_store(store)  # None -> fichiers JSON locaux de secours
 
 # ----------------------------- En-tête -----------------------------
+render_prefs_button()
 render_header()
 render_breadcrumb()
+
+# Préférences : indépendantes de la configuration
+if ss.page == PREFS:
+    render_preferences()
+    st.stop()
 
 # Avant le chargement de la config : Paramètres Shopify reste accessible même si la config est invalide.
 if ss.page == SETTINGS:

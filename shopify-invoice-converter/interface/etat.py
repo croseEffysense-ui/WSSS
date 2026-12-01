@@ -16,6 +16,8 @@ log = logging.getLogger("converter.app")
 
 # Page affichée : accueil (2 boutons), analyse de facture (grille, assistant, analyse) ou Paramètres Shopify
 HOME, ANALYZE, SETTINGS = "accueil", "analyser", "parametres"
+# Vue Préférences (roue crantée en haut à gauche) : thème de l'application ; la connexion viendra ici
+PREFS = "preferences"
 # Sections de la page Paramètres Shopify (clé -> libellé du menu)
 S_DATA, S_CONVERT, S_HEALTH, S_SHEET, S_ADVANCED = "data", "convert", "health", "sheet", "advanced"
 SETTINGS_SECTIONS = {
@@ -42,7 +44,7 @@ def init_session() -> None:
     for key, default in {"opt_debug": False, "opt_fallback_price": False, "opt_coef": 2.4, "opt_tva": 20.0,
                          "opt_template": None, "opt_template_name": ""}.items():
         ss.setdefault(key, default)
-    if ss.get("page") not in (HOME, ANALYZE, SETTINGS):
+    if ss.get("page") not in (HOME, ANALYZE, SETTINGS, PREFS):
         ss.page = HOME
     if ss.get("settings_section") not in SETTINGS_SECTIONS:
         ss.settings_section = S_DATA

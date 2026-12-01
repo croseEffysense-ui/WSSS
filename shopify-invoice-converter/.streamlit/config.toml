@@ -1,0 +1,42 @@
+# Thème de l'application (Streamlit 1.66, clés vérifiées dans la version installée).
+# [theme] : réglages communs ; [theme.light] / [theme.dark] : couleurs de chaque thème.
+# Les deux sections ouvrent le choix Clair / Sombre / Système : il se fait dans la vue Préférences (roue crantée).
+# Les couleurs reprises par le CSS (interface/theme.py, PALETTES) doivent rester alignées avec celles-ci.
+
+[theme]
+# Orange du logo assombri : #ff5a1f n'a que 3,1:1 avec un texte blanc ; #CC4412 en a 4,8:1 (AA)
+primaryColor = "#CC4412"
+font = "sans-serif"
+baseRadius = "0.5rem"
+buttonRadius = "0.5rem"
+# Bordure visible autour des champs de saisie et des listes
+showWidgetBorder = true
+
+[theme.light]
+backgroundColor = "#FBF8F4"            # blanc cassé chaud
+secondaryBackgroundColor = "#FFFFFF"   # fond des champs : blanc franc sur le fond chaud
+textColor = "#1F1A17"                  # 16,3:1 sur le fond
+linkColor = "#A8360C"                  # 6,2:1 sur le fond
+borderColor = "#7A7067"                # bordure des champs : 4,8:1 sur blanc (minimum 3:1)
+dataframeBorderColor = "#DDD3C8"       # quadrillage discret ; cadre extérieur foncé posé par theme.py
+dataframeHeaderBackgroundColor = "#F3EDE6"
+# Messages (succès, avertissement, erreur, info) : texte foncé sur fond pâle, tous au-dessus de 7:1
+greenBackgroundColor = "#E7F5EC"
+greenTextColor = "#14532D"
+yellowBackgroundColor = "#FFF4DB"
+yellowTextColor = "#7A2E0B"
+redBackgroundColor = "#FDECEC"
+redTextColor = "#991B1B"
+blueBackgroundColor = "#E8F0FD"
+blueTextColor = "#1E3A8A"
+orangeBackgroundColor = "#FFF1E8"
+orangeTextColor = "#9A3412"
+
+[theme.dark]
+backgroundColor = "#1A1614"            # brun très foncé, même chaleur que le thème clair
+secondaryBackgroundColor = "#2A2420"   # fond des champs, un ton au-dessus du fond
+textColor = "#F3EDE6"                  # 15,5:1 sur le fond
+linkColor = "#FF7A45"                  # #CC4412 n'a que 3,8:1 sur fond sombre ; celui-ci 7:1
+borderColor = "#8F857B"                # 4,2:1 sur le fond des champs
+dataframeBorderColor = "#463E38"
+dataframeHeaderBackgroundColor = "#2A2420"

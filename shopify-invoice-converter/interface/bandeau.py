@@ -6,7 +6,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from .etat import ANALYZE, HOME, SETTINGS, SETTINGS_SECTIONS, SUPPLIERS, WIZARD, go, ss
+from .etat import ANALYZE, HOME, PREFS, SETTINGS, SETTINGS_SECTIONS, SUPPLIERS, WIZARD, go, ss
 
 BRAND_LOGO = Path(__file__).resolve().parent.parent / "assets" / "brand" / "wallstreet-logo.png"
 HEADER_TAGLINE = "Factures fournisseurs → CSV Shopify"
@@ -22,7 +22,7 @@ def render_header() -> None:
     """Bandeau commun à toutes les pages, sur toute la largeur : logo, titre, accroche et planche animée.
 
     HTML/CSS injecté via st.html : classes préfixées `ws-hdr-` pour ne rien toucher d'autre, couleurs en
-    `currentColor` pour suivre le thème clair/sombre, aucune ressource externe. Fragilité : dépend du rendu
+    `currentColor` (et ses mélanges color-mix) pour suivre le thème clair/sombre, aucune ressource externe. Fragilité : dépend du rendu
     de st.html (DOM principal, HTML filtré par Streamlit : SVG et scripts supprimés, d'où la planche en CSS) ;
     à revérifier après une mise à jour de Streamlit.
     """
@@ -37,19 +37,21 @@ def render_header() -> None:
     css = """
     <style>
     .ws-hdr { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1rem; }
-    .ws-hdr-logo { height: clamp(52px, 6vw, 80px); border-radius: 10px; outline: 1px solid rgba(128,128,128,.35); }
+    .ws-hdr-logo { height: clamp(52px, 6vw, 80px); border-radius: 10px;
+                   outline: 1px solid color-mix(in srgb, currentColor 25%, transparent); }
     .ws-hdr-title { margin: 0; padding: 0; font: italic 900 clamp(1.4rem, 3vw, 2.3rem)/1.05 Impact, "Arial Black", system-ui, sans-serif;
                     text-transform: uppercase; letter-spacing: .01em; }
     /* « Shopify Tools » en étiquette penchée, comme le cartouche STREET du logo */
     .ws-hdr-tag { display: inline-block; margin-left: .15em; padding: .02em .35em; border-radius: 5px; transform: skew(-8deg);
                   background: #ff5a1f; color: #fff; white-space: nowrap; }
-    .ws-hdr-tagline { margin-top: .3rem; opacity: .7; font-size: .95rem; }
+    /* Texte atténué par mélange plutôt qu'opacité : contraste ≥ 7:1 sur les deux thèmes */
+    .ws-hdr-tagline { margin-top: .3rem; color: color-mix(in srgb, currentColor 75%, transparent); font-size: .95rem; }
     /* Piste : ligne de sol + trottoir ; overflow caché pour que la planche entre et sorte du cadre */
     .ws-hdr-track { position: relative; flex-basis: 100%; height: 40px; overflow: hidden; }
     .ws-hdr-track::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
-                           background: currentColor; opacity: .2; }
+                           background: currentColor; opacity: .3; }
     .ws-hdr-curb { position: absolute; left: 60%; bottom: 2px; width: 38px; height: 7px; border-radius: 2px 2px 0 0;
-                   border-top: 3px solid #ff5a1f; background: rgba(128,128,128,.35); }
+                   border-top: 3px solid #ff5a1f; background: color-mix(in srgb, currentColor 30%, transparent); }
     /* Planche : `mover` traverse la piste, `deck` fait l'ollie au passage du trottoir */
     .ws-hdr-mover { position: absolute; inset: 0; transform: translateX(calc(8% + 64px)); }
     .ws-hdr-deck { position: absolute; left: -64px; bottom: 2px; width: 56px; height: 18px; }
@@ -93,6 +95,12 @@ def render_header() -> None:
     )
 
 
+def render_prefs_button() -> None:
+    """Roue crantée en haut à gauche, sur toutes les pages : ouvre la vue Préférences (thème ; connexion à venir)."""
+    st.button(":material/settings:", key="go-prefs", type="tertiary", on_click=go, args=(PREFS,),
+              help="Préférences : thème clair ou sombre (connexion à venir)")
+
+
 def render_breadcrumb() -> None:
     """Fil d'Ariane (page courante en gras) et retour à l'accueil, sur toutes les pages sauf l'accueil."""
     trail = ["🏠 Accueil"]
@@ -102,6 +110,8 @@ def render_breadcrumb() -> None:
         trail += ["🧾 Analyser une facture", step]
     elif ss.page == SETTINGS:
         trail += ["⚙️ Paramètres Shopify", SETTINGS_SECTIONS[ss.settings_section]]
+    elif ss.page == PREFS:
+        trail += ["🎨 Préférences"]
     c_trail, c_home = st.columns([5, 1], vertical_alignment="center")
     c_trail.markdown(" › ".join([*trail[:-1], f"**{trail[-1]}**"]))
     if ss.page != HOME:

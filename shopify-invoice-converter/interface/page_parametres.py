@@ -127,7 +127,7 @@ def render_settings(store_error: Optional[str]) -> None:
     if ss.get("w_section") not in SETTINGS_SECTIONS:  # widget oublié après un changement de page
         ss.w_section = ss.settings_section
     c_menu, c_body = st.columns([1, 4], gap="large")
-    with c_menu, st.container(border=True):
+    with c_menu, st.container(border=True, key="settings-menu"):  # clé : menu stylé par interface/theme.py
         st.radio(
             "Section", list(SETTINGS_SECTIONS), key="w_section", on_change=_keep_section, label_visibility="collapsed",
             format_func=lambda s: SETTINGS_SECTIONS[s] + (count if s == S_HEALTH else ""),

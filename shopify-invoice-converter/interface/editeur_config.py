@@ -30,6 +30,7 @@ from stockage.tables_config import (
 )
 
 from .etat import health_points, ss
+from .theme import mark_columns
 
 
 # ----------------------------- Helpers UI -----------------------------
@@ -121,7 +122,7 @@ def _list_editor(title: str, file: str, key: str, label: str, intro: str = "", c
     _sort_button(file, data, key)
     edited = st.data_editor(
         text_df(pd.DataFrame({label: data.get(key, [])})), num_rows="dynamic", width="stretch", key=f"ed_{file}_{key}_{_ver()}",
-        column_config={label: st.column_config.TextColumn(column_title or label, width="large")},
+        column_config=mark_columns({label: st.column_config.TextColumn(column_title or label, width="large")}),
     )
     if st.button(f"💾 Enregistrer {title.lower()}", key=f"save_{file}_{key}"):
         values, errors = clean_list(edited[label], title)
@@ -327,7 +328,7 @@ def _brands_tab() -> None:
     extras = sorted({c for r in rows for c in r.collections} - set(allowed))
     edited = st.data_editor(
         df, num_rows="dynamic", width="stretch", key=f"ed_brands_{_ver()}",
-        column_config={
+        column_config=mark_columns({
             "name": st.column_config.TextColumn("Marque (telle qu'affichée dans Shopify)", width="medium"),
             "collections": st.column_config.MultiselectColumn(
                 "Collections de la marque", options=[*allowed, *extras], width="large",
@@ -339,7 +340,7 @@ def _brands_tab() -> None:
                 "sans être cherchée dans les désignations.",
             ),
             "key": None,  # clé d'origine (renommage), masquée
-        },
+        }),
     )
     new_rows = [BrandRow(_txt(r["name"]), _values(r["collections"]),
                          True if _txt(r["detected"]) == "" else bool(r["detected"]), _txt(r["key"]))
@@ -371,11 +372,11 @@ def _collections_tab() -> None:
     }, columns=["name", "usage", "orig"]))
     edited = st.data_editor(
         df, num_rows="dynamic", width="stretch", key=f"ed_allowed_{_ver()}", disabled=["usage"],
-        column_config={
+        column_config=mark_columns({
             "name": st.column_config.TextColumn("Nom exact de la collection Shopify", width="large"),
             "usage": st.column_config.TextColumn("Ajoutée par", help="Familles et marques qui ajoutent ce tag"),
             "orig": None,  # nom d'origine (renommage), masqué
-        },
+        }, disabled=["usage"]),
     )
     pairs = [(_txt(r["orig"]), _txt(r["name"])) for _, r in edited.iterrows()]
     kept = {old for old, new in pairs if old and new}
@@ -445,11 +446,11 @@ def _sizes_tab() -> None:
         num_rows="dynamic",
         width="stretch",
         key=f"ed_sizes_{chart}_{_ver()}",
-        column_config={
+        column_config=mark_columns({
             "system": st.column_config.SelectboxColumn("Tailles de la facture en", options=SIZE_SYSTEMS, required=True, default="US"),
             "from": st.column_config.TextColumn("Taille écrite sur la facture", required=True, help="ex. 9, 9.5, 9 1/2, W30, 7 1/8"),
             "to": st.column_config.TextColumn("Taille française", required=True, help="Ce qui sera écrit dans Shopify, ex. 42,5"),
-        },
+        }),
     )
     if st.button("💾 Enregistrer les tailles", key="save_sizes"):
         filled = edited[pd.Series([any(_txt(v) for v in r) for r in edited.itertuples(index=False)],
@@ -523,7 +524,7 @@ def _templates_editor(doc: dict) -> None:
         num_rows="dynamic",
         width="stretch",
         key=f"ed_templates_{_ver()}",
-        column_config={
+        column_config=mark_columns({
             "name": st.column_config.TextColumn("Fournisseur", required=True),
             "version": st.column_config.TextColumn(
                 "Version", help="1, 2, 3… : une ligne par version du modèle d'un même fournisseur. La plus récente non archivée est la version actuelle.",
@@ -552,7 +553,7 @@ def _templates_editor(doc: dict) -> None:
                 help="Utilisé quand la famille de produits n'est pas reconnue (ex. fournisseur de chaussures).",
             ),
             "notes": st.column_config.TextColumn("Notes"),
-        },
+        }),
     )
     if st.button("💾 Enregistrer les modèles", key="save_templates"):
         templates, errors = validate_templates(edited)
@@ -593,14 +594,14 @@ def _formats_tab() -> None:
         num_rows="dynamic",
         width="stretch",
         key=f"ed_formats_{_ver()}",
-        column_config={
+        column_config=mark_columns({
             "name": st.column_config.TextColumn("Fournisseur / format", required=True),
             **{c: st.column_config.SelectboxColumn(
                 f"{i}ᵉ nombre en fin de ligne" if i > 1 else "1ᵉʳ nombre en fin de ligne", options=options,
                 help="Ce que représente ce nombre, en lisant la fin de la ligne article de gauche à droite.",
             ) for i, c in enumerate(FORMAT_COLUMNS, start=1)},
             "notes": st.column_config.TextColumn("Notes"),
-        },
+        }),
     )
     if st.button("💾 Enregistrer les formats", key="save_formats"):
         formats, errors = validate_formats(edited)

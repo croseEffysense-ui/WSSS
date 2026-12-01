@@ -39,6 +39,8 @@ from stockage.config import load_formats, load_json, own_identifiers, save_json
 from stockage.fiches_config import families_from_docs
 from stockage.sources import DOC_FORMATS, DOC_RULES, StorageError
 
+from .theme import mark_columns
+
 log = logging.getLogger("converter.wizard")
 
 STEPS = ["Facture exemple", "Fournisseur", "Tableau des articles", "Tailles", "Vérification", "Enregistrement"]
@@ -295,7 +297,8 @@ def _step_table(w: dict, proposal: Proposal, ev: Evaluation, pdf: WizardPdf) -> 
         df, hide_index=True, width="stretch", num_rows="fixed",
         key="wiz-cols-" + "|".join(c.label for c in columns),  # stable d'une exécution à l'autre : les choix sont gardés
         disabled=["Colonne de la facture", "Exemples lus"],
-        column_config={"Ce qu'elle contient": st.column_config.SelectboxColumn(options=list(FIELD_CHOICES.values()), required=True)},
+        column_config=mark_columns({"Ce qu'elle contient": st.column_config.SelectboxColumn(
+            options=list(FIELD_CHOICES.values()), required=True)}, disabled=["Colonne de la facture", "Exemples lus"], columns=df.columns),
     )
     w["fields"] = {r["Colonne de la facture"]: _LABEL_TO_FIELD.get(r["Ce qu'elle contient"], "") for _, r in edited.iterrows()}
     _, errors = _mapping(w, proposal)

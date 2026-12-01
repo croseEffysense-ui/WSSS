@@ -23,6 +23,7 @@ from .accueil import back_home, card_symbol, logo_image, pick_model
 from .assistant import WizardPdf, start_wizard
 from .debug import render_debug, render_supplier_section
 from .etat import WIZARD, AppData, log, ss
+from .theme import mark_columns
 
 SIZES_FROM_FORMAT = "Selon le format fournisseur"
 SIZES_FR = "FR / EU (aucune conversion)"
@@ -159,10 +160,10 @@ def _render_type_breakdown(rows: list[TypeCount], units: int) -> None:
     st.markdown(f"**Répartition par type** · {len(rows)} type(s) · {check}")
     for start in range(0, len(rows), TYPE_GRID_COLUMNS):
         cols = st.columns(TYPE_GRID_COLUMNS)  # cases vides en fin de ligne : largeur des cartes constante
-        for col, r in zip(cols, rows[start : start + TYPE_GRID_COLUMNS]):
+        for n, (col, r) in enumerate(zip(cols, rows[start : start + TYPE_GRID_COLUMNS]), start=start):
             # Non reconnu en rouge ; reconnu sans Type Shopify en gris (déjà détaillé dans les alertes)
             delta = "à configurer" if r.unknown else ("Type Shopify vide" if r.shopify_type_missing else None)
-            with col, st.container(border=True):
+            with col, st.container(border=True, key=f"ws-card-type-{n}"):
                 st.metric(f"{r.icon} {r.label}", r.units, delta=delta, delta_color="inverse" if r.unknown else "off",
                           delta_arrow="off")
                 st.caption(f"{r.refs} réf. · {_euros(r.value)}")
@@ -235,13 +236,14 @@ def render_convert(choice: str, data: AppData) -> None:
         f"Format utilisé : **{chosen.name}** ({chosen.describe()}) · Modifiez une cellule en double-cliquant, "
         "ajoutez une ligne avec ➕ en bas, supprimez en cochant la ligne puis 🗑️."
     )
+    items_df = items_to_df(analysis.items)
     edited = st.data_editor(
-        items_to_df(analysis.items),
+        items_df,
         num_rows="dynamic",
         width="stretch",
         key=f"editor-{pdf.name}-{pdf.size}-{chosen.name}",
         disabled=["Alertes"],
-        column_config={
+        column_config=mark_columns({
             "SKU": st.column_config.TextColumn(required=True),
             "Description": st.column_config.TextColumn(width="large"),
             "Qté": st.column_config.NumberColumn(min_value=0, step=1, format="%d"),
@@ -253,7 +255,7 @@ def render_convert(choice: str, data: AppData) -> None:
             "Couleur": st.column_config.TextColumn(help="Couleur lue dans la colonne Couleur du modèle : placée en fin de titre, "
                                                         "prioritaire sur la couleur du nom. Vide = couleur cherchée dans la description."),
             "Alertes": st.column_config.TextColumn(help="Détectées à l'extraction (non modifiables)"),
-        },
+        }, disabled=["Alertes"], columns=items_df.columns),
     )
 
     size_system, size_chart = _size_settings(data, chosen, f"{pdf.name}-{pdf.size}")
@@ -331,14 +333,15 @@ def render_convert(choice: str, data: AppData) -> None:
     if "Title" in df.columns:
         cfg["Title"] = st.column_config.TextColumn("Title", width="large")
     base_hash = hashlib.md5(df.to_csv(index=False).encode("utf-8")).hexdigest()
+    locked = [c for c in DISABLED_COLUMNS if c in df.columns]
     edited_df = st.data_editor(
         to_editable(df),
         width="stretch",
         hide_index=True,
         num_rows="fixed",
-        disabled=[c for c in DISABLED_COLUMNS if c in df.columns],
+        disabled=locked,
         column_order=list(df.columns) if show_all else [c for c in PREVIEW_COLUMNS if c in df.columns],
-        column_config=cfg,
+        column_config=mark_columns(cfg, disabled=locked, columns=df.columns),
         key=f"preview-{pdf.name}-{pdf.size}-{base_hash}",
     )
     df = from_editable(edited_df, list(df.columns))
