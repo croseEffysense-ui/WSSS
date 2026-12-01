@@ -1,30 +1,46 @@
 """Interface Streamlit de consultation / édition des fichiers de configuration JSON.
 
-Validation et tri des tableaux (purs, testables sans Streamlit) : tables_config.py.
+Validation et tri des tableaux (purs, testables sans Streamlit) : tables_config.py ; fiches familles / marques /
+collections (regroupement des documents et décomposition inverse) : fiches_config.py.
 """
 from __future__ import annotations
 
 import json
+from dataclasses import replace
+from typing import Callable
 
 import pandas as pd
 import streamlit as st
 
+from converter.breakdown import type_icon
 from converter.formats import FIELD_LABELS, TABLE_FIELDS, entry_version, is_archived, keep_hidden_fields, profiles_from_doc
-from converter.normalizer import as_list
 from converter.sizes import DOC_SIZES, SIZE_SYSTEMS, chart_names, validate_charts
 
 from stockage.config import get_store, load_json, save_json
-from stockage.sources import DOC_FORMATS
-from stockage.tables_config import (
-    FORMAT_COLUMNS, KIND_HELP, KIND_LABELS, clean_list, sort_section, text_df, validate_collections, validate_formats,
-    validate_mapping, validate_size_charts, validate_templates, validate_types,
+from stockage.fiches_config import (
+    ERROR, KIND_CHOICES, SCREEN_BRANDS, SCREEN_COLLECTIONS, SCREEN_FAMILIES, SCREEN_SIZES, SCREEN_WORDS, BrandRow,
+    Family, Problem, apply_collection_list, brand_problems, brands_from_docs, chart_usage, collection_usage,
+    docs_from_brands, docs_from_families, families_from_docs, family_problems, move_family, new_type_key,
+    parse_keywords, remove_family, rename_chart, templates_using_family, try_designation, upsert_family,
+    word_list_conflicts,
 )
+from stockage.sources import DOC_COLLECTIONS, DOC_FORMATS, DOC_MAPPING, DOC_RULES
+from stockage.tables_config import (
+    FORMAT_COLUMNS, clean_list, sort_section, text_df, validate_formats, validate_size_charts, validate_templates,
+)
+
+from .etat import health_points, ss
 
 
 # ----------------------------- Helpers UI -----------------------------
 def _ver() -> int:
     """Version des éditeurs : changée après un tri pour que les tableaux se réaffichent dans le nouvel ordre."""
     return st.session_state.get("cfg_editor_ver", 0)
+
+
+def _bump() -> None:
+    """Après un enregistrement : les éditeurs et les fiches se réaffichent avec les valeurs enregistrées."""
+    st.session_state["cfg_editor_ver"] = _ver() + 1
 
 
 def _sort_button(doc_name: str, data: dict, section: str = "", help: str = "") -> None:
@@ -35,7 +51,7 @@ def _sort_button(doc_name: str, data: dict, section: str = "", help: str = "") -
         "(enregistrez d'abord vos modifications en cours, elles seraient perdues).",
     ):
         if _save(doc_name, sort_section(doc_name, data, section), data):
-            st.session_state["cfg_editor_ver"] = _ver() + 1
+            _bump()
             st.rerun(scope="fragment")
 
 
@@ -44,7 +60,18 @@ def _show_errors(errors: list[str]) -> None:
         st.error(e)
 
 
-def _save(name: str, data: dict, comment_from: dict) -> bool:
+def _show_problems(problems: list[Problem]) -> None:
+    """Erreurs (bloquantes) en rouge ⛔, alertes en orange ⚠️ ; le Type Shopify manquant en rouge sans bloquer."""
+    for p in problems:
+        if p.level == ERROR:
+            st.error(f"⛔ {p.message}")
+        elif "Type Shopify manquant" in p.message:
+            st.error(f"⚠️ {p.message}")
+        else:
+            st.warning(f"⚠️ {p.message}")
+
+
+def _save(name: str, data: dict, comment_from: dict, toast: bool = True) -> bool:
     """Sauvegarde en conservant la clé _comment ; retourne True si OK."""
     if "_comment" in comment_from:
         data = {"_comment": comment_from["_comment"], **data}
@@ -53,8 +80,37 @@ def _save(name: str, data: dict, comment_from: dict) -> bool:
     except OSError as exc:
         st.error(str(exc))
         return False
-    st.toast(f"{name} enregistré ✅")
+    if toast:
+        st.toast("Modifications enregistrées ✅")
     return True
+
+
+def _save_changed(docs: list[tuple[str, dict, dict]]) -> bool:
+    """Enregistre, dans l'ordre donné, les documents (nom, nouveau, ancien) qui ont changé ; s'arrête à la 1ʳᵉ erreur."""
+    return all(new == old or _save(name, new, old, toast=False) for name, new, old in docs)
+
+
+def _goto(section: str) -> None:
+    """Callback : ouvre une autre sous-section de Données métier (le sélecteur reprend `business_section`)."""
+    st.session_state["business_section"] = section
+    st.session_state.pop("w_business_section", None)
+
+
+def _txt(value) -> str:
+    """Cellule de tableau -> texte (vide pour None / NaN / pd.NA)."""
+    if value is None or (not isinstance(value, (list, tuple)) and pd.isna(value)):
+        return ""
+    return str(value).strip()
+
+
+def _values(value) -> list[str]:
+    """Cellule « plusieurs choix » -> liste de textes."""
+    if value is None or isinstance(value, str):
+        return [value] if value else []
+    try:
+        return [str(v) for v in value if _txt(v)]
+    except TypeError:  # NaN / pd.NA d'une ligne ajoutée
+        return []
 
 
 def _list_editor(title: str, file: str, key: str, label: str, intro: str = "", column_title: str = "") -> None:
@@ -75,149 +131,368 @@ def _list_editor(title: str, file: str, key: str, label: str, intro: str = "", c
             st.rerun(scope="fragment")
 
 
-def _types_tab() -> None:
-    rules = load_json("product_rules.json")
-    mapping = load_json("product_type_mapping.json")
-    df = text_df(pd.DataFrame(
-        [{**r, "keywords": ", ".join(r["keywords"]), "kind": KIND_LABELS.get(r.get("kind"), r.get("kind"))}
-         for r in rules["product_types"]],
-        columns=["keywords", "type_key", "kind", "label", "size_chart"],
-    ))
+def _try_box(key: str, rules: dict, mapping: dict, collections: dict, intro: str) -> None:
+    """« Essayer une désignation » : ce que l'application en ferait, avec ces réglages."""
+    text = st.text_input(
+        "Désignation telle qu'écrite sur la facture", key=key, placeholder="ex. Santa Cruz Screaming Hand Tee Black M",
+        help=intro,
+    )
+    if not text.strip():
+        return
+    r = try_designation(text, rules, mapping, collections)
+    st.markdown(
+        f"- **Famille reconnue** : {r.family or '❌ aucune'}\n"
+        f"- **Titre** : {r.title or '—'}\n"
+        f"- **Marque (Vendor)** : {r.vendor or '—'}\n"
+        f"- **Variante** : {r.variant or 'aucune'}\n"
+        f"- **Type Shopify** : {r.shopify_type or '—'}\n"
+        f"- **Tags** : {r.tags}"
+    )
+    for w in r.warnings:
+        st.caption(f"⚠️ {w}")
+
+
+# ----------------------------- 👕 Familles de produits -----------------------------
+NEW_FAMILY = "__nouvelle__"
+
+
+def _open_family(type_key) -> None:
+    """Callback : ouvre la fiche d'une famille (NEW_FAMILY = nouvelle, None = ferme)."""
+    ss["family_open"] = type_key
+
+
+def _apply_families(change: Callable[[list[Family]], list[Family]], removing: bool = False) -> bool:
+    """Applique une modification aux familles relues à l'instant (une autre personne a pu modifier le Sheet), puis
+    enregistre les documents changés. Ordre : Type Shopify et collections avant la règle (une famille n'apparaît
+    qu'une fois complète) ; l'inverse pour une suppression (la famille disparaît d'abord)."""
+    rules, mapping, coll = load_json(DOC_RULES), load_json(DOC_MAPPING), load_json(DOC_COLLECTIONS)
+    new_rules, new_mapping, new_coll = docs_from_families(change(families_from_docs(rules, mapping, coll)), rules, mapping, coll)
+    docs = [(DOC_MAPPING, new_mapping, mapping), (DOC_COLLECTIONS, new_coll, coll), (DOC_RULES, new_rules, rules)]
+    return _save_changed(docs[::-1] if removing else docs)
+
+
+def _families_tab() -> None:
+    rules, mapping, coll = load_json(DOC_RULES), load_json(DOC_MAPPING), load_json(DOC_COLLECTIONS)
+    formats = load_json(DOC_FORMATS)
+    families = families_from_docs(rules, mapping, coll)
+    allowed, charts = coll.get("allowed", []), chart_names(load_json(DOC_SIZES))
     st.caption(
-        "Une ligne par famille de produits. Si un des **mots** est trouvé dans la désignation, le produit est de ce "
-        "type. **Les lignes sont testées de haut en bas : la première qui correspond gagne.** Le **code** relie ce "
-        "type aux onglets Tailles, Type Shopify et Collections."
+        "Une famille = un genre d'article (t-shirt, roue, board…). L'application la reconnaît grâce à ses **mots** "
+        "dans la désignation, puis écrit son nom dans le titre, crée ses variantes et lui donne son Type Shopify "
+        "et ses collections."
     )
-    _sort_button(
-        "product_rules.json", rules, "product_types",
-        help="Tri par type_key. ⚠️ L'ordre compte pour la détection : le premier type dont un mot-clé est trouvé "
-        "dans la désignation l'emporte (ex. « hoodie » doit passer avant « tee » pour « Hood Tee »).",
+    st.button("➕ Nouvelle famille", key="fam_new", type="primary", on_click=_open_family, args=(NEW_FAMILY,),
+              help="Ajoutée en bas de la liste : montez-la ensuite si ses mots doivent passer avant ceux d'une autre famille.")
+    opened = ss.get("family_open")
+    if opened == NEW_FAMILY:
+        _family_form(Family(""), families, allowed, charts, formats, (rules, mapping, coll))
+        st.divider()
+
+    head = st.columns([0.4, 2.2, 2.8, 2.2, 2.6, 1.8], vertical_alignment="center")
+    for col, text in zip(head, ["#", "Famille", "Reconnue par", "Type Shopify", "État", ""]):
+        col.caption(f"**{text}**")
+    for i, f in enumerate(families):
+        problems = family_problems(f, families, allowed, charts)
+        c = st.columns([0.4, 2.2, 2.8, 2.2, 2.6, 1.8], vertical_alignment="center")
+        c[0].markdown(f"**{i + 1}**")
+        c[1].markdown(f"{type_icon(f.type_key, f.kind)} **{f.name}**")
+        words = ", ".join(k.lstrip("+") for k in f.keywords)
+        c[2].caption(words if len(words) <= 45 else words[:44] + "…")
+        c[3].markdown(f.shopify_type or ":red[manquant]")
+        errors = [p for p in problems if p.level == ERROR]
+        c[4].markdown("✅" if not problems else f"⛔ {len(errors)} erreur(s)" if errors else f"⚠️ {len(problems)} point(s) à voir")
+        b_up, b_down, b_edit = c[5].columns(3)
+        if b_up.button("⬆️", key=f"fam_up_{f.type_key}", type="tertiary", disabled=i == 0, help="Monter (testée avant les suivantes)"):
+            if _apply_families(lambda fams, k=f.type_key: move_family(fams, k, -1)):
+                st.rerun(scope="fragment")
+        if b_down.button("⬇️", key=f"fam_down_{f.type_key}", type="tertiary", disabled=i == len(families) - 1, help="Descendre"):
+            if _apply_families(lambda fams, k=f.type_key: move_family(fams, k, 1)):
+                st.rerun(scope="fragment")
+        b_edit.button("✏️", key=f"fam_edit_{f.type_key}", type="tertiary", help="Ouvrir la fiche", on_click=_open_family, args=(f.type_key,))
+        if opened == f.type_key:
+            with st.container(border=True):
+                _family_form(f, families, allowed, charts, formats, (rules, mapping, coll))
+    st.caption(
+        "ℹ️ Les familles sont testées **de haut en bas** : si une désignation contient les mots de deux familles, "
+        "la plus haute l'emporte (ex. « Hood Tee » : placez Hoodie au-dessus de T-Shirt). ⬆️⬇️ enregistrent aussitôt."
     )
+    with st.expander("🔎 Essayer une désignation"):
+        _try_box("fam_try_all", rules, mapping, coll, "Montre ce que l'application ferait de cette désignation avec les réglages enregistrés.")
+
+
+def _family_form(family: Family, families: list[Family], allowed: list[str], charts: list[str], formats: dict,
+                 docs: tuple[dict, dict, dict]) -> None:
+    """Fiche d'une famille : tous ses réglages, contrôlés à chaque saisie, enregistrés ensemble."""
+    is_new = not family.type_key
+    k = f"fam_{family.type_key or 'new'}_{_ver()}_"
+    st.markdown("##### ➕ Nouvelle famille" if is_new else f"##### ✏️ Fiche « {family.name} »")
+    c1, c2 = st.columns(2)
+    label = c1.text_input(
+        "Mot écrit dans le titre", value=family.label, key=k + "label", placeholder="ex. T-Shirt",
+        help="Écrit après la marque : « Santa Cruz - T-Shirt - Screaming Hand - Black ». "
+        "Vide : aucun nom de famille dans le titre.",
+    )
+    keywords = c2.text_input(
+        "Mots qui la font reconnaître *", value=", ".join(family.keywords), key=k + "keywords",
+        placeholder="ex. tee, t-shirt, tshirt",
+        help="Séparés par des virgules. Majuscules ignorées, mots entiers (« cap » ne trouve pas « capuche »). Ces mots "
+        "sont retirés du titre ; avec un + devant (« +half cab ») le mot fait reconnaître la famille mais reste dans le titre.",
+    )
+    kinds = list(KIND_CHOICES)
+    kind = st.radio(
+        "Variantes créées *", kinds, index=kinds.index(family.kind) if family.kind in kinds else None,
+        format_func=KIND_CHOICES.get, key=k + "kind", horizontal=False,
+    )
+    c3, c4 = st.columns(2)
+    used_types = sorted({str(v) for kk, v in docs[1].items() if not kk.startswith("_") and v})
+    shopify_type = c3.selectbox(
+        "Type Shopify (Product Type)", used_types,
+        index=used_types.index(family.shopify_type) if family.shopify_type in used_types else None,
+        accept_new_options=True, key=k + "shopify", placeholder="Choisir ou écrire…",
+        help="La catégorie de votre boutique, orthographe exacte (Shopify → Produits → filtre « Type de produit »), "
+        "ex. « T-Shirt », « Chaussures ». Écrivez-la si elle n'est pas dans la liste.",
+    )
+    chart_options = ["", *charts] + ([family.size_chart] if family.size_chart and family.size_chart not in charts else [])
+    size_chart = c4.selectbox(
+        "Tableau de tailles US → FR", chart_options, index=chart_options.index(family.size_chart),
+        format_func=lambda c: c or "— aucun —", key=k + "chart",
+        help="Seulement pour les factures en tailles américaines ou anglaises : traduit « 9 » en « 42 ». "
+        "Les tailles en lettres (S, M, L…) ne sont jamais traduites.",
+    )
+    coll_options = [*allowed, *(c for c in family.collections if c not in allowed)]
+    c5, c6 = st.columns([4, 1], vertical_alignment="bottom")
+    collections = c5.multiselect(
+        "Collections Shopify (ajoutées en tag)", coll_options, default=family.collections, key=k + "coll",
+        placeholder="Aucune", help="Le produit rejoint ces collections (colonne Tags). Le tag « nouveautés » est toujours ajouté.",
+    )
+    c6.button("🛍️ Gérer la liste", key=k + "goto_coll", on_click=_goto, args=(SCREEN_COLLECTIONS,),
+              help="Ajouter ou renommer une collection (enregistrez d'abord cette fiche).")
+
+    edited = replace(family, label=label.strip(), keywords=parse_keywords(keywords), kind=kind or "",
+                     shopify_type=str(shopify_type or "").strip(), size_chart=size_chart or "", collections=list(collections))
+    problems = family_problems(edited, families, allowed, charts)
+    _show_problems(problems)
+    placed = upsert_family(families, edited)
+    with st.expander("🔎 Essayer une désignation avec cette fiche (avant d'enregistrer)"):
+        _try_box(k + "try", *docs_from_families(placed, *docs),
+                 intro="Montre ce que l'application ferait de cette désignation avec les réglages de cette fiche.")
+    users = templates_using_family(formats).get(family.type_key, [])
+    with st.expander("⚙️ Détails techniques"):
+        code = family.type_key or new_type_key(edited.name, [f.type_key for f in families])
+        st.caption(f"Code interne : `{code}`" + (" (créé à l'enregistrement)" if is_new else " (fixe : relie la famille au Google Sheet)"))
+        if users:
+            st.caption(f"« Type si non reconnu » des modèles fournisseurs : {', '.join(users)}")
+
+    b_save, b_close, b_del = st.columns([2, 1, 1])
+    blocked = any(p.level == ERROR for p in problems)
+    if b_save.button("💾 Enregistrer la famille", key=k + "save", type="primary", disabled=blocked,
+                     help="Corrigez d'abord les points ⛔" if blocked else None):
+        if _apply_families(lambda fams: upsert_family(fams, edited)):
+            st.toast(f"Famille « {edited.name} » enregistrée ✅")
+            ss["family_open"] = None
+            _bump()
+            st.rerun(scope="fragment")
+    b_close.button("✖ Fermer", key=k + "close", help="Ferme la fiche sans enregistrer", on_click=_open_family, args=(None,))
+    if not is_new:
+        with b_del.popover("🗑️ Supprimer", disabled=bool(users),
+                           help=f"Impossible : type par défaut du modèle {', '.join(users)}. Changez d'abord ce modèle "
+                           "(🗂️ Gérer les fournisseurs)." if users else None):
+            st.caption(f"Supprimer « {family.name} », son Type Shopify et ses collections ? Les produits de cette "
+                       "famille ne seront plus reconnus.")
+            if st.button("Oui, supprimer", key=k + "delete", type="primary"):
+                if _apply_families(lambda fams: remove_family(fams, family.type_key), removing=True):
+                    st.toast(f"Famille « {family.name} » supprimée")
+                    ss["family_open"] = None
+                    _bump()
+                    st.rerun(scope="fragment")
+
+
+# ----------------------------- 🏷️ Marques -----------------------------
+def _brands_tab() -> None:
+    rules, coll = load_json(DOC_RULES), load_json(DOC_COLLECTIONS)
+    rows = brands_from_docs(rules, coll)
+    allowed = coll.get("allowed", [])
+    st.caption(
+        "Une marque trouvée dans la désignation devient la **marque (Vendor)** du produit et le début du titre. "
+        "Écrivez-la comme dans Shopify ; les majuscules de la facture n'ont pas d'importance. Ses **collections** "
+        "sont ajoutées en tag à tous ses produits."
+    )
+    _sort_button(DOC_RULES, rules, "brands")
+    df = pd.DataFrame({
+        "name": pd.Series([r.name for r in rows], dtype="string"),
+        "collections": pd.Series([r.collections for r in rows], dtype="object"),
+        "detected": pd.Series([r.detected for r in rows], dtype="bool"),
+        "key": pd.Series([r.key for r in rows], dtype="string"),
+    })
+    extras = sorted({c for r in rows for c in r.collections} - set(allowed))
     edited = st.data_editor(
-        df,
-        num_rows="dynamic",
-        width="stretch",
-        key=f"ed_types_{_ver()}",
+        df, num_rows="dynamic", width="stretch", key=f"ed_brands_{_ver()}",
         column_config={
-            "keywords": st.column_config.TextColumn(
-                "Mots qui identifient le type", required=True, width="large",
-                help="Séparés par des virgules, ex. « tee, t-shirt, tshirt ». Cherchés en mots entiers, sans tenir compte des majuscules.",
+            "name": st.column_config.TextColumn("Marque (telle qu'affichée dans Shopify)", width="medium"),
+            "collections": st.column_config.MultiselectColumn(
+                "Collections de la marque", options=[*allowed, *extras], width="large",
+                help=f"À choisir parmi « {SCREEN_COLLECTIONS} » (ajoutez-y d'abord une nouvelle collection).",
             ),
-            "type_key": st.column_config.TextColumn(
-                "Code du type", required=True, help="Identifiant court sans espace (ex. tee). Invisible dans Shopify.",
+            "detected": st.column_config.CheckboxColumn(
+                "Cherchée dans les désignations", default=True,
+                help="Décochez pour une marque fixée par le modèle fournisseur (ex. Adidas) : elle garde ses collections "
+                "sans être cherchée dans les désignations.",
             ),
-            "kind": st.column_config.SelectboxColumn(
-                "Variantes créées", options=list(KIND_LABELS.values()), required=True, width="medium", help=KIND_HELP,
-            ),
-            "label": st.column_config.TextColumn("Mot dans le titre", help="Écrit après la marque dans le titre (ex. T-Shirt)."),
-            "size_chart": st.column_config.SelectboxColumn(
-                "Tableau de tailles US → FR", options=chart_names(load_json(DOC_SIZES)),
-                help="Utilisé seulement si la facture est en tailles US/UK.",
-            ),
+            "key": None,  # clé d'origine (renommage), masquée
         },
     )
-    if st.button("💾 Enregistrer les types", key="save_types"):
-        new_rules, errors = validate_types(edited)
-        if errors:
-            _show_errors(errors)
-            return
-        # Chaque nouveau type_key reçoit une entrée vide dans le mapping (à compléter ensuite)
-        added = [r["type_key"] for r in new_rules if r["type_key"] not in mapping]
-        new_mapping = {**mapping, **{k: "" for k in added}}
-        if _save("product_rules.json", {**rules, "product_types": new_rules}, rules) and _save(
-            "product_type_mapping.json", new_mapping, mapping
-        ):
-            if added:
-                st.toast(f"Mapping à compléter pour : {', '.join(added)}")
+    new_rows = [BrandRow(_txt(r["name"]), _values(r["collections"]),
+                         True if _txt(r["detected"]) == "" else bool(r["detected"]), _txt(r["key"]))
+                for _, r in edited.iterrows()]
+    new_rows = [r for r in new_rows if r.name or r.collections]
+    problems = brand_problems(new_rows, allowed)
+    _show_problems(problems)
+    if st.button("💾 Enregistrer les marques", key="save_brands", disabled=any(p.level == ERROR for p in problems)):
+        new_rules, new_coll = docs_from_brands(new_rows, rules, coll)
+        if _save_changed([(DOC_COLLECTIONS, new_coll, coll), (DOC_RULES, new_rules, rules)]):
+            st.toast("Marques enregistrées ✅")
+            _bump()
             st.rerun(scope="fragment")
 
 
-def _mapping_tab() -> None:
-    mapping = load_json("product_type_mapping.json")
-    rules = load_json("product_rules.json")
-    df = text_df(pd.DataFrame(
-        [{"type_key": k, "product_type": v} for k, v in mapping.items() if not k.startswith("_")],
-        columns=["type_key", "product_type"],
-    ))
-    st.caption(
-        "Pour chaque type de produit, la catégorie **Product Type** à écrire dans la colonne *Type* du CSV, "
-        "**orthographe exacte** de Shopify (accents compris). Vide = colonne Type vide + alerte."
-    )
-    _sort_button("product_type_mapping.json", mapping, help="Tri par code du type.")
-    edited = st.data_editor(
-        df, num_rows="dynamic", width="stretch", key=f"ed_mapping_{_ver()}",
-        column_config={
-            "type_key": st.column_config.TextColumn("Code du type", help="Le même code que dans l'onglet Types de produit."),
-            "product_type": st.column_config.TextColumn(
-                "Product Type Shopify (exact)", width="large", help="Ex. « Porte Feuille », « T-Shirt », « Chaussures »…",
-            ),
-        },
-    )
-    unknown = set(edited["type_key"].dropna()) - {r["type_key"] for r in rules["product_types"]}
-    if unknown:
-        st.warning(f"Code(s) absent(s) de l'onglet « Types de produit » : {', '.join(sorted(unknown))}")
-    if st.button("💾 Enregistrer le mapping", key="save_mapping"):
-        new_mapping, errors = validate_mapping(edited)
-        if errors:
-            _show_errors(errors)
-        elif _save("product_type_mapping.json", new_mapping, mapping):
-            st.rerun(scope="fragment")
-
-
+# ----------------------------- 🛍️ Collections Shopify -----------------------------
 def _collections_tab() -> None:
-    data = load_json("collections.json")
-    rules = load_json("product_rules.json")
-    _sort_button("collections.json", data, help="Trie les trois tableaux (collections, par type, par marque).")
+    data, rules = load_json(DOC_COLLECTIONS), load_json(DOC_RULES)
+    usage = collection_usage(rules, data)
     st.caption(
-        "Un produit peut rejoindre **plusieurs collections** : celles de son type (tableau 2) **et** celles de sa "
-        "marque (tableau 3). Mettez une ligne par collection. Seules les collections du tableau 1 sont utilisées, "
-        "et le tag « nouveautés » est toujours ajouté."
+        "Vos collections Shopify, **nom exact**. Seules celles-ci peuvent être ajoutées en tag : choisissez-les ensuite "
+        f"dans la fiche d'une famille (« {SCREEN_FAMILIES} ») ou sur la ligne d'une marque (« {SCREEN_BRANDS} »). "
+        "Renommer une collection ici la renomme partout ; la supprimer la retire des familles et des marques."
     )
-    st.markdown("**1. Vos collections Shopify** (liste blanche : seules celles-ci peuvent être ajoutées en tag)")
-    allowed_df = st.data_editor(
-        text_df(pd.DataFrame({"Collection": data["allowed"]})), num_rows="dynamic", width="stretch", key=f"ed_allowed_{_ver()}",
-        column_config={"Collection": st.column_config.TextColumn("Nom exact de la collection Shopify", width="large")},
-    )
-    st.markdown("**2. Collection(s) par type de produit** (une ligne par collection)")
-    by_df = st.data_editor(
-        text_df(pd.DataFrame(
-            [{"type_key": k, "collection": c} for k, v in data["by_type_key"].items() for c in as_list(v)],
-            columns=["type_key", "collection"],
-        )),
-        num_rows="dynamic",
-        width="stretch",
-        key=f"ed_by_type_{_ver()}",
+    _sort_button(DOC_COLLECTIONS, data, help="Trie la liste des collections.")
+    allowed = data.get("allowed", [])
+    df = text_df(pd.DataFrame({
+        "name": allowed, "usage": [", ".join(usage.get(c, [])) or "—" for c in allowed], "orig": allowed,
+    }, columns=["name", "usage", "orig"]))
+    edited = st.data_editor(
+        df, num_rows="dynamic", width="stretch", key=f"ed_allowed_{_ver()}", disabled=["usage"],
         column_config={
-            "type_key": st.column_config.SelectboxColumn("Code du type", options=[r["type_key"] for r in rules["product_types"]]),
-            "collection": st.column_config.SelectboxColumn(
-                "Collection ajoutée en tag", options=data["allowed"], help="À choisir dans la liste 1 (enregistrez-la d'abord).",
-            ),
+            "name": st.column_config.TextColumn("Nom exact de la collection Shopify", width="large"),
+            "usage": st.column_config.TextColumn("Ajoutée par", help="Familles et marques qui ajoutent ce tag"),
+            "orig": None,  # nom d'origine (renommage), masqué
         },
     )
-    st.markdown("**3. Collection(s) par marque** (ex. Santa Cruz → « Santa Cruz » ; une ligne par collection)")
-    brand_df = st.data_editor(
-        text_df(pd.DataFrame(
-            [{"brand": k, "collection": c} for k, v in data.get("by_brand", {}).items() for c in as_list(v)],
-            columns=["brand", "collection"],
-        )),
-        num_rows="dynamic",
-        width="stretch",
-        key=f"ed_by_brand_{_ver()}",
-        column_config={
-            "brand": st.column_config.SelectboxColumn("Marque", options=rules.get("brands", []), help="Marques de l'onglet 1."),
-            "collection": st.column_config.SelectboxColumn(
-                "Collection ajoutée en tag", options=data["allowed"], help="À choisir dans la liste 1 (enregistrez-la d'abord).",
-            ),
-        },
-    )
-    if st.button("💾 Enregistrer les collections", key="save_collections"):
-        new_data, errors = validate_collections(allowed_df, by_df, brand_df)
-        if errors:
-            _show_errors(errors)
-        elif _save("collections.json", new_data, data):
+    pairs = [(_txt(r["orig"]), _txt(r["name"])) for _, r in edited.iterrows()]
+    kept = {old for old, new in pairs if old and new}
+    for gone in (c for c in allowed if c not in kept and usage.get(c)):
+        st.warning(f"⚠️ « {gone} » sera aussi retirée de : {', '.join(usage[gone])}.")
+    new_data, problems = apply_collection_list(pairs, data)
+    _show_problems(problems)
+    if st.button("💾 Enregistrer les collections", key="save_collections", disabled=any(p.level == ERROR for p in problems)):
+        if _save(DOC_COLLECTIONS, new_data, data):
+            _bump()
             st.rerun(scope="fragment")
 
 
+# ----------------------------- 📏 Tableaux de tailles -----------------------------
+NEW_CHART = "➕ Nouveau tableau…"
+
+
+def _sizes_tab() -> None:
+    doc, rules, formats = load_json(DOC_SIZES), load_json(DOC_RULES), load_json(DOC_FORMATS)
+    st.caption(
+        "Correspondances taille étrangère → taille française, utilisées **seulement** pour les factures en tailles "
+        "US/UK. Un tableau (ex. « Chaussures ») se choisit dans la fiche d'une famille ou dans un modèle fournisseur. "
+        "Les tailles en lettres (S, M, L…) ne sont jamais converties. Les valeurs fournies sont des barèmes courants : "
+        "vérifiez-les pour vos marques."
+    )
+    for e in validate_charts(doc.get("charts", [])):
+        st.warning(e)
+    names = chart_names(doc)
+    if "sizes_pick_next" in ss:  # après un renommage ou une création : le tableau reste affiché
+        ss["sizes_pick"] = ss.pop("sizes_pick_next")
+    if ss.get("sizes_pick") not in [*names, NEW_CHART]:
+        ss.pop("sizes_pick", None)
+    pick = st.selectbox("Tableau", [*names, NEW_CHART], key="sizes_pick")
+    if pick == NEW_CHART:
+        chart = st.text_input("Nom du nouveau tableau", key="sizes_new_name", placeholder="ex. Chaussures DVS").strip()
+        if not chart:
+            st.info("Donnez un nom au tableau, puis saisissez ses tailles.")
+            return
+        if chart.lower() in {n.lower() for n in names}:
+            st.error(f"⛔ Un tableau « {chart} » existe déjà : choisissez-le dans la liste.")
+            return
+    else:
+        chart = pick
+    users = chart_usage(rules, formats).get(chart.lower(), [])
+    st.caption(f"Utilisé par : {', '.join(users)}" if users else
+               f"Ce tableau n'est utilisé par personne : choisissez-le dans la fiche d'une famille (« {SCREEN_FAMILIES} ») "
+               "ou dans un modèle fournisseur.")
+    c_sort, c_rename = st.columns([1, 1])
+    with c_sort:
+        _sort_button(DOC_SIZES, doc, help="Trie les tableaux, puis les tailles dans l'ordre des pointures (9 avant 10).")
+    if pick != NEW_CHART:
+        with c_rename.popover("✏️ Renommer ce tableau"):
+            new_name = st.text_input("Nouveau nom", value=chart, key=f"sizes_rename_{chart}")
+            if st.button("Renommer partout", key="sizes_rename_go",
+                         help="Renomme aussi le tableau dans les familles et les modèles fournisseurs qui l'utilisent."):
+                sizes2, rules2, formats2, errors = rename_chart(chart, new_name, doc, rules, formats)
+                if errors:
+                    _show_errors(errors)
+                elif _save_changed([(DOC_SIZES, sizes2, doc), (DOC_RULES, rules2, rules), (DOC_FORMATS, formats2, formats)]):
+                    st.toast(f"Tableau renommé en « {new_name.strip()} » ✅")
+                    ss["sizes_pick_next"] = new_name.strip()
+                    _bump()
+                    st.rerun(scope="fragment")
+    rows = [r for r in doc.get("charts", []) if str(r.get("chart", "")).lower() == chart.lower()]
+    edited = st.data_editor(
+        text_df(pd.DataFrame(rows, columns=["system", "from", "to"])),
+        num_rows="dynamic",
+        width="stretch",
+        key=f"ed_sizes_{chart}_{_ver()}",
+        column_config={
+            "system": st.column_config.SelectboxColumn("Tailles de la facture en", options=SIZE_SYSTEMS, required=True, default="US"),
+            "from": st.column_config.TextColumn("Taille écrite sur la facture", required=True, help="ex. 9, 9.5, 9 1/2, W30, 7 1/8"),
+            "to": st.column_config.TextColumn("Taille française", required=True, help="Ce qui sera écrit dans Shopify, ex. 42,5"),
+        },
+    )
+    if st.button("💾 Enregistrer les tailles", key="save_sizes"):
+        filled = edited[pd.Series([any(_txt(v) for v in r) for r in edited.itertuples(index=False)],
+                                  index=edited.index, dtype=bool)]  # lignes vides ignorées
+        new_rows, errors = validate_size_charts(filled.assign(chart=chart))
+        kept = [r for r in doc.get("charts", []) if str(r.get("chart", "")).lower() != chart.lower()]  # autres tableaux inchangés
+        if not new_rows and users:
+            errors.append(f"Ce tableau est utilisé par {', '.join(users)} : il ne peut pas être vidé. "
+                          "Choisissez d'abord un autre tableau dans ces fiches.")
+        errors = errors or validate_charts([*kept, *new_rows])
+        if errors:
+            _show_errors(errors)
+        elif _save(DOC_SIZES, {**doc, "charts": [*kept, *new_rows]}, doc):
+            ss["sizes_pick_next"] = chart if new_rows else None
+            _bump()
+            st.rerun(scope="fragment")
+
+
+# ----------------------------- ✂️ Mots du titre -----------------------------
+def _words_tab() -> None:
+    rules = load_json(DOC_RULES)
+    for word in word_list_conflicts(rules.get("colors", []), rules.get("title_ignore", [])):
+        st.warning(f"⚠️ « {word} » est dans les deux listes : il est supprimé avant d'être lu comme couleur.")
+    c_colors, c_ignore = st.columns(2, gap="large")
+    with c_colors:
+        st.markdown("**🎨 Couleurs** (placées en fin de titre)")
+        _list_editor(
+            "Couleurs", DOC_RULES, "colors", "Couleur",
+            intro="Couleur trouvée dans la désignation → **fin du titre** (« … - Black »). Expressions de plusieurs mots "
+            "acceptées (« Black Dirty Wash ») : la plus à droite gagne. Une autre couleur = un **autre produit**.",
+            column_title="Couleur (un mot ou une expression)",
+        )
+    with c_ignore:
+        st.markdown("**✂️ Mots supprimés** des désignations")
+        _list_editor(
+            "Mots retirés", DOC_RULES, "title_ignore", "Mot",
+            intro="Mots **sans intérêt** retirés avant de fabriquer le titre (ex. « (EU) », « ADULT »), "
+            "même collés à un autre mot : « T-Shirt(EU) ».",
+            column_title="Mot ou expression à retirer des titres",
+        )
+
+
+# ----------------------------- Modèles de facture (🗂️ Gérer les fournisseurs) -----------------------------
 def _is_template(entry: dict) -> bool:
     return bool(entry.get("table"))
 
@@ -229,9 +504,10 @@ def _templates_editor(doc: dict) -> None:
         "(ex. Qté → « Quantité Totale », PU Net → « Prix Net »). Le plus simple : déposez une facture puis "
         "utilisez « ➕ Créer un modèle fournisseur » affiché sous le PDF en 🐞 mode debug. **Identifiant** = texte présent sur les factures "
         "de ce fournisseur (nom, n° de TVA) pour que la détection automatique le choisisse. **Tailles** = système "
-        "des tailles de ses factures (vide = déjà FR/EU) ; **Tableau tailles** = correspondances à utiliser quand le "
-        "type de produit n'est pas reconnu (ex. fournisseur de chaussures)."
+        "des tailles de ses factures (vide = déjà FR/EU) ; **Tableau tailles** = correspondances à utiliser quand la "
+        "famille de produits n'est pas reconnue (ex. fournisseur de chaussures)."
     )
+    families = {f.type_key: f.name for f in families_from_docs(load_json(DOC_RULES), {}, {})}
     rows = [
         {"name": f.get("name", ""), "match": f.get("match", ""),
          **{label: f["table"].get(fld) for fld, label in TABLE_FIELDS.items()},
@@ -268,12 +544,12 @@ def _templates_editor(doc: dict) -> None:
                 "Marque si absente de la désignation", help="Seulement si le fournisseur EST la marque (ex. Adidas, DVS). Jamais un distributeur.",
             ),
             "default_type": st.column_config.SelectboxColumn(
-                "Type si non reconnu", options=[r["type_key"] for r in load_json("product_rules.json")["product_types"]],
-                help="Code du type utilisé quand aucun mot de la désignation n'identifie le type (ex. shoes pour un fournisseur de chaussures).",
+                "Famille si non reconnue", options=list(families), format_func=lambda k: families.get(k, k),
+                help="Famille de produits utilisée quand aucun mot de la désignation n'en reconnaît une (ex. Shoes pour un fournisseur de chaussures).",
             ),
             "size_chart": st.column_config.SelectboxColumn(
                 "Tableau de tailles par défaut", options=chart_names(load_json(DOC_SIZES)),
-                help="Utilisé quand le type de produit n'est pas reconnu (ex. fournisseur de chaussures).",
+                help="Utilisé quand la famille de produits n'est pas reconnue (ex. fournisseur de chaussures).",
             ),
             "notes": st.column_config.TextColumn("Notes"),
         },
@@ -286,41 +562,6 @@ def _templates_editor(doc: dict) -> None:
         if errors:
             _show_errors(errors)
         elif _save(DOC_FORMATS, {**doc, "formats": keep_hidden_fields(doc.get("formats", []), [*(f for f in doc.get("formats", []) if not _is_template(f)), *templates])}, doc):
-            st.rerun(scope="fragment")
-
-
-def _sizes_tab() -> None:
-    doc = load_json(DOC_SIZES)
-    st.caption(
-        "Correspondances taille étrangère → taille française. Un **tableau** (ex. « Chaussures ») s'associe à un type "
-        "de produit (onglet « Types de produit ») ou à un modèle fournisseur. Les tailles en lettres (S, M, L…) ne sont "
-        "jamais converties. Les valeurs fournies sont des barèmes courants : vérifiez-les pour vos marques."
-    )
-    for e in validate_charts(doc.get("charts", [])):
-        st.warning(e)
-    names = chart_names(doc)
-    pick = st.selectbox("Afficher le tableau", ["Tous", *names], key="sizes_filter")
-    _sort_button(DOC_SIZES, doc, help="Tri par tableau, puis par taille d'origine (dans l'ordre des pointures : 9 avant 10).")
-    rows = [r for r in doc.get("charts", []) if pick == "Tous" or r.get("chart") == pick]
-    edited = st.data_editor(
-        text_df(pd.DataFrame(rows, columns=["chart", "system", "from", "to"])),
-        num_rows="dynamic",
-        width="stretch",
-        key=f"ed_sizes_{pick}_{_ver()}",
-        column_config={
-            "chart": st.column_config.TextColumn("Nom du tableau", required=True, help="Nouveau nom = nouveau tableau (ex. « Chaussures DVS »)"),
-            "system": st.column_config.SelectboxColumn("Tailles de la facture en", options=SIZE_SYSTEMS, required=True),
-            "from": st.column_config.TextColumn("Taille écrite sur la facture", required=True, help="ex. 9, 9.5, 9 1/2, W30, 7 1/8"),
-            "to": st.column_config.TextColumn("Taille française", required=True, help="Ce qui sera écrit dans Shopify, ex. 42,5"),
-        },
-    )
-    if st.button("💾 Enregistrer les tailles", key="save_sizes"):
-        new_rows, errors = validate_size_charts(edited)
-        kept = [r for r in doc.get("charts", []) if pick != "Tous" and r.get("chart") != pick]  # autres tableaux inchangés
-        errors = errors or validate_charts([*kept, *new_rows])
-        if errors:
-            _show_errors(errors)
-        elif _save(DOC_SIZES, {**doc, "charts": [*kept, *new_rows]}, doc):
             st.rerun(scope="fragment")
 
 
@@ -372,85 +613,34 @@ def _formats_tab() -> None:
             st.rerun(scope="fragment")
 
 
+@st.fragment  # _formats_tab se recharge par st.rerun(scope="fragment") : il doit tourner dans un fragment
+def render_invoice_models() -> None:
+    """Modèles de facture des fournisseurs (vue « 🗂️ Gérer les fournisseurs » de la grille)."""
+    _formats_tab()
+
+
+# ----------------------------- Données métier -----------------------------
 HELP_MD = """
-### Comment l'application fabrique un produit Shopify
+Sur chaque ligne de facture, l'application lit la **désignation** et la **découpe en morceaux** ; ce qui reste
+devient le nom du produit. Exemple : `Santa Cruz Screaming Hand Tee Black M`
 
-Sur chaque ligne de facture, l'application lit la **désignation** et la **découpe en morceaux** : chaque morceau
-reconnu va dans sa case du CSV Shopify, et **ce qui reste devient le nom du produit**.
-Les sous-sections suivantes sont rangées **dans l'ordre où les morceaux sont reconnus**.
-
-**Exemple** — la facture dit : `Santa Cruz Screaming Hand Tee Black M`
-
-| Morceau | Reconnu grâce à la sous-section | Devient dans Shopify |
+| Morceau | Reconnu grâce à | Devient dans Shopify |
 |---|---|---|
-| **Santa Cruz** | 1 · Marques | la marque (*Vendor*) |
-| **Tee** | 2 · Types de produit | le mot « T-Shirt » dans le titre, + sa catégorie (5) et sa collection (6) |
-| **M** | 3 · Tailles | la variante *Taille = M* |
-| **Black** | 4 · Couleurs | la fin du titre |
+| **Santa Cruz** | 🏷️ Marques | la marque (*Vendor*) + ses collections |
+| **Tee** | 👕 Familles de produits | « T-Shirt » dans le titre, le *Type* et les collections de la famille |
+| **M** | (variantes de la famille) | la variante *Taille = M* (📏 convertie si la facture est en tailles US) |
+| **Black** | ✂️ Mots du titre | la fin du titre |
 | Screaming Hand | *(reste)* | le nom du produit |
 
-➡️ Résultat : **Santa Cruz T-Shirt - Screaming Hand - Black**, variante Taille **M**.
-
----
-
-### Les sous-sections en une phrase
-
-- **0 · Modèles de facture** — comment *lire le PDF* d'un fournisseur (quelle colonne contient la quantité, le prix…).
-  Le plus simple : déposez une facture et utilisez « ➕ Créer un modèle fournisseur » sous le PDF.
-- **1 · Marques** — la liste de vos marques. Écrivez-les **comme vous voulez les voir dans Shopify** (« Santa Cruz »).
-- **2 · Types de produit** — les familles de produits (t-shirt, roue, board, chaussure…). Pour chacune : les **mots qui
-  la font reconnaître**, le **mot écrit dans le titre**, et les **variantes** créées (taille, largeur, dureté…).
-  ⚠️ Les lignes sont testées **de haut en bas : la première qui correspond gagne.**
-- **3 · Tailles (US → FR)** — sert **uniquement** aux factures en tailles américaines/anglaises : traduit « 9 » en « 42 ».
-  Les tailles en lettres (S, M, L…) ne sont jamais traduites.
-- **4 · Couleurs** — les couleurs (un mot ou une expression : « Black Dirty Wash »), placées à la fin du titre. Une autre couleur = un **autre produit** (pas une variante).
-- **4b · Mots retirés des titres** — les mots sans intérêt enlevés des désignations (« (EU) », « ADULT »…).
-- **5 · Type Shopify** — pour chaque type de produit, la **catégorie exacte** de votre boutique Shopify (*Product Type*).
-- **6 · Collections** — pour chaque type de produit **et** chaque marque, les **collections** à ajouter (dans la colonne *Tags*). Un produit peut en avoir plusieurs.
-
----
-
-### Les règles à retenir
-
-1. **Majuscules ignorées, mots entiers** : « vans » trouve « VANS », mais « cap » ne trouve pas « capuche ».
-2. **Même titre = même produit** : les lignes qui donnent le même titre sont regroupées et leurs tailles deviennent des variantes.
-3. **Ce qui n'est pas reconnu reste dans le titre** (ex. « (EU) », « ADULT »). Corrigez-le à l'étape 2, ou ajoutez le
-   mot manquant dans la bonne liste.
-4. Chaque produit reçoit toujours le tag **nouveautés**. Le **SKU** reste celui de la facture, et un prix absent de la facture reste **vide** (jamais inventé).
-5. Le **code du type** (ex. `tee`) relie les onglets 2, 3, 5 et 6 : utilisez exactement le même partout.
-
----
-
-### Par où commencer
-
-1. **2 · Types de produit** : ajoutez les mots qu'utilisent vos fournisseurs (Hood, Chukka, Half Cab…).
-2. **5 · Type Shopify** : recopiez vos catégories Shopify exactes (Shopify → Produits → filtre « Type de produit »).
-3. **6 · Collections** : listez vos collections, puis associez-les aux types.
-4. **1 · Marques** et **4 · Couleurs** : complétez au fil des factures.
-5. **3 · Tailles** : vérifiez les correspondances de vos marques de chaussures.
-
-Pour savoir ce qui manque : la section **📋 Santé de la configuration**, et les **alertes ⚠️** de l'étape 2
-(« Marque non reconnue », « Type de produit non reconnu »…).
-
----
-
-### Petit lexique Shopify
-
-| Mot | Signification |
-|---|---|
-| **Vendor** | la marque du produit |
-| **Product Type** (*Type*) | la catégorie du produit dans votre boutique |
-| **Tags** | des étiquettes ; une collection automatique regroupe les produits qui portent son tag |
-| **Variante** | une déclinaison d'un même produit (taille, largeur…), avec son propre stock et SKU |
+➡️ **Santa Cruz - T-Shirt - Screaming Hand - Black**, variante Taille **M**. Les lignes qui donnent le même titre
+forment un seul produit. Ce qui n'est pas reconnu reste dans le titre : corrigez-le à l'étape 2, ou ajoutez le mot
+manquant au bon endroit. Les alertes ⚠️ de l'étape 2 et la section 📋 Santé de la configuration disent ce qui manque.
 """
 
 
-# Sous-sections de « Données métier », dans l'ordre du traitement (une seule affichée à la fois)
-BUSINESS_SECTIONS = [
-    "❓ Aide", "0 · Modèles de facture", "1 · Marques", "2 · Types de produit", "3 · Tailles (US → FR)",
-    "4 · Couleurs", "4b · Mots retirés des titres", "5 · Type Shopify", "6 · Collections",
-]
-(S_HELP, S_FORMATS, S_BRANDS, S_TYPES, S_SIZES, S_COLORS, S_IGNORE, S_MAP, S_COLL) = BUSINESS_SECTIONS
+# Sous-sections de « Données métier » (une seule affichée à la fois)
+BUSINESS_SECTIONS = [SCREEN_FAMILIES, SCREEN_BRANDS, SCREEN_COLLECTIONS, SCREEN_SIZES, SCREEN_WORDS]
+(S_FAMILIES, S_BRANDS, S_COLL, S_SIZES, S_WORDS) = BUSINESS_SECTIONS
 
 
 def _keep_business_section() -> None:
@@ -458,49 +648,38 @@ def _keep_business_section() -> None:
     st.session_state["business_section"] = st.session_state["w_business_section"]
 
 
+def _badge(section: str, health: list[str]) -> str:
+    """Libellé de la sous-section + nombre de points de santé qui la concernent."""
+    n = sum(1 for h in health if h.startswith(section))
+    return f"{section} ({n})" if n else section
+
+
 @st.fragment  # les éditeurs se rechargent seuls (st.rerun(scope="fragment")), comme dans l'ancienne fenêtre
 def render_business_config() -> None:
-    """Consultation/édition des fichiers de config métier (Paramètres Shopify → Données métier), dans l'ordre du traitement."""
+    """Consultation/édition de la config métier (Paramètres Shopify → Données métier), un écran à la fois."""
+    if ss.get("business_section") not in BUSINESS_SECTIONS:  # sous-section d'une ancienne version de l'application
+        ss["business_section"] = S_FAMILIES
+    if ss.get("w_business_section") not in BUSINESS_SECTIONS:
+        ss.pop("w_business_section", None)
+    health, _ = health_points()
+    with st.expander("❓ Comment l'application lit une désignation"):
+        st.markdown(HELP_MD)
     # `default` : la sous-section retenue, reprise quand le widget a été oublié après un changement de page
     section = st.segmented_control(
-        "Sous-section", BUSINESS_SECTIONS, default=st.session_state.get("business_section", S_HELP),
+        "Sous-section", BUSINESS_SECTIONS, default=ss["business_section"], format_func=lambda s: _badge(s, health),
         key="w_business_section", required=True, label_visibility="collapsed", on_change=_keep_business_section,
     )
     st.divider()
-    if section == S_IGNORE:
-        _list_editor(
-            "Mots retirés", "product_rules.json", "title_ignore", "Mot",
-            intro="Mots ou expressions **sans intérêt** retirés des désignations avant de fabriquer le titre "
-            "(ex. « (EU) », « ADULT »). Retirés partout, même collés à un autre mot : « T-Shirt(EU) ».",
-            column_title="Mot ou expression à retirer des titres",
-        )
-    if section == S_HELP:
-        st.markdown(HELP_MD)
-    if section == S_FORMATS:
-        _formats_tab()
+    if section == S_FAMILIES:
+        _families_tab()
     if section == S_BRANDS:
-        _list_editor(
-            "Marques", "product_rules.json", "brands", "Marque",
-            intro="Si une de ces marques est trouvée dans la désignation, elle devient le **Vendor** du produit et le début "
-            "du titre. Écrivez-la comme dans Shopify ; les majuscules de la facture n'ont pas d'importance.",
-            column_title="Marque (telle qu'affichée dans Shopify)",
-        )
-    if section == S_TYPES:
-        _types_tab()
-    if section == S_SIZES:
-        _sizes_tab()
-    if section == S_COLORS:
-        _list_editor(
-            "Couleurs", "product_rules.json", "colors", "Couleur",
-            intro="Si une de ces couleurs est trouvée dans la désignation, elle est placée à la **fin du titre** (« … - Black »). "
-            "Expressions de plusieurs mots acceptées (« Sky Multi », « Black Dirty Wash ») : la plus à droite gagne. "
-            "Écrivez-les comme vous voulez les voir dans le titre.",
-            column_title="Couleur (un mot ou une expression)",
-        )
-    if section == S_MAP:
-        _mapping_tab()
+        _brands_tab()
     if section == S_COLL:
         _collections_tab()
+    if section == S_SIZES:
+        _sizes_tab()
+    if section == S_WORDS:
+        _words_tab()
     store = get_store()
     if store.url:
         st.info(
@@ -518,7 +697,7 @@ def render_business_config() -> None:
 
 def render_raw_json() -> None:
     """Vue et export du JSON brut d'un fichier de config (Paramètres Shopify → Avancé)."""
-    name = st.selectbox("Fichier", ["product_rules.json", "product_type_mapping.json", "collections.json", DOC_FORMATS, DOC_SIZES])
+    name = st.selectbox("Fichier", [DOC_RULES, DOC_MAPPING, DOC_COLLECTIONS, DOC_FORMATS, DOC_SIZES])
     alpha = st.toggle("🔤 Afficher les clés par ordre alphabétique", key="raw_sort", help="Affichage seulement : le fichier n'est pas modifié.")
     text = json.dumps(load_json(name), ensure_ascii=False, indent=2, sort_keys=alpha)
     st.code(text, language="json")

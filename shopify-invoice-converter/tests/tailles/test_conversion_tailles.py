@@ -1,4 +1,6 @@
 """Conversion des tailles US/UK en tailles françaises."""
+import pytest
+
 from converter.sizes import charts_from_doc, convert_size, marked_system, size_key, validate_charts
 
 DOC = {"charts": [
@@ -73,8 +75,8 @@ def test_sort_section_alphabetical_for_every_config_tab():
              "product_types": [{"type_key": "tee"}, {"type_key": "cap"}], "sized_numeric_kinds": ["apparel"]}
     assert sort_section("product_rules.json", rules, "brands")["brands"] == ["adidas", "Éclair", "vans"]
     assert sort_section("product_rules.json", rules, "colors")["colors"] == ["black", "Red"]
-    assert [t["type_key"] for t in sort_section("product_rules.json", rules, "product_types")["product_types"]] == ["cap", "tee"]
-    assert list(sort_section("product_type_mapping.json", {"_comment": "x", "tee": "", "cap": "Cap"})) == ["_comment", "cap", "tee"]
+    with pytest.raises(ValueError):  # jamais de tri des familles : leur ordre décide de la détection
+        sort_section("product_rules.json", rules, "product_types")
     coll = sort_section("collections.json", {"allowed": ["Textile", "Skate"], "by_type_key": {"tee": "Textile", "deck": "Skate"}})
     assert coll["allowed"] == ["Skate", "Textile"] and list(coll["by_type_key"]) == ["deck", "tee"]
     fmts = sort_section("supplier_formats.json", {"formats": [{"name": "Vans"}, {"name": "adidas"}]})

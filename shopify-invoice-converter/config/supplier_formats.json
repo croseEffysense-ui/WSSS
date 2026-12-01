@@ -3,7 +3,6 @@
   "formats": [
     {
       "name": "Adidas",
-      "logo": "adidas.webp",
       "table": {
         "sku": "Numéro d'Article",
         "description": "Description de l'Article",
@@ -16,11 +15,11 @@
       "match": "FR58085480069",
       "default_vendor": "Adidas",
       "default_type": "shoes",
-      "notes": "Facture 11 colonnes ; une ligne par pointure (3913 = 39 1/3) ; Remise, Montant TVA… ignorées"
+      "notes": "Facture 11 colonnes ; une ligne par pointure (3913 = 39 1/3) ; Remise, Montant TVA… ignorées",
+      "logo": "adidas.webp"
     },
     {
       "name": "Encore",
-      "logo": "encore.png",
       "table": {
         "sku": "Style-Code",
         "description": "Produit + Couleur",
@@ -32,11 +31,11 @@
       "size_chart": "Chaussures",
       "default_vendor": "DVS",
       "default_type": "shoes",
-      "notes": "Pas de colonne Qté : grille « Taille: / Quantité: » sous chaque article, une ligne par pointure. Identifiant = n° de TVA d'Encore"
+      "notes": "Pas de colonne Qté : grille « Taille: / Quantité: » sous chaque article, une ligne par pointure. Identifiant = n° de TVA d'Encore",
+      "logo": "encore.png"
     },
     {
       "name": "Carhartt WIP",
-      "logo": "carhartt-wip.webp",
       "table": {
         "sku": "No. Article",
         "description": "Désignation",
@@ -46,11 +45,11 @@
       },
       "match": "DE160705175",
       "default_vendor": "Carhartt WIP",
-      "notes": "Remise par ligne : PU Net = Total ÷ Qté. Le fournisseur est la marque."
+      "notes": "Remise par ligne : PU Net = Total ÷ Qté. Le fournisseur est la marque.",
+      "logo": "carhartt-wip.webp"
     },
     {
       "name": "Vans (VF France)",
-      "logo": "vans-vf-france.png",
       "table": {
         "sku": "Article",
         "description": "Description/Reférenc-",
@@ -62,11 +61,11 @@
       "match": "FR78353238520",
       "default_vendor": "Vans",
       "default_type": "shoes",
-      "notes": "Identifiant = n° de TVA de VF (J) France. Type par défaut : chaussures (les tee/hoodies sont reconnus par leurs mots)."
+      "notes": "Identifiant = n° de TVA de VF (J) France. Type par défaut : chaussures (les tee/hoodies sont reconnus par leurs mots).",
+      "logo": "vans-vf-france.png"
     },
     {
       "name": "VPM",
-      "logo": "vpm.png",
       "table": {
         "description": "Product / Service",
         "qty": "Quantity",
@@ -75,11 +74,12 @@
       },
       "match": "FR30983268830",
       "default_type": "shoes",
-      "notes": "SKU dans la désignation (« SKU: F11000410 ») ; pointures codées M08 = 8. Marque non écrite sur la facture : à compléter si besoin."
+      "version_label": "VPM V1",
+      "notes": "SKU dans la désignation (« SKU: F11000410 ») ; pointures codées M08 = 8. Marque non écrite sur la facture : à compléter si besoin.",
+      "logo": "vpm.png"
     },
     {
       "name": "Santa Cruz (Shiner)",
-      "logo": "santa-cruz-shiner.jpg",
       "table": {
         "sku": "Code",
         "description": "Description",
@@ -88,11 +88,11 @@
         "total": "Total"
       },
       "match": "GB137 5548 50",
-      "notes": "Facture de Shiner (UK) : plusieurs marques (Santa Cruz, Triple Eight, Eight Ball…) lues dans la désignation. Lignes « Delivery Charge » ignorées. Identifiant = n° de TVA de Shiner"
+      "notes": "Facture de Shiner (UK) : plusieurs marques (Santa Cruz, Triple Eight, Eight Ball…) lues dans la désignation. Lignes « Delivery Charge » ignorées. Identifiant = n° de TVA de Shiner",
+      "logo": "santa-cruz-shiner.jpg"
     },
     {
       "name": "V7",
-      "logo": "v7.jpg",
       "table": {
         "sku": "Réf.",
         "description": "Désignation",
@@ -101,7 +101,8 @@
         "total": "Montant HT"
       },
       "match": "FR55403419393",
-      "notes": "V7 Distribution (Boissy-Saint-Léger) : plusieurs marques lues dans la désignation. Identifiant = n° de TVA de V7 (coupé sur 2 lignes dans le PDF : retrouvé par le SIREN 403 419 393)"
+      "notes": "V7 Distribution (Boissy-Saint-Léger) : plusieurs marques lues dans la désignation. Identifiant = n° de TVA de V7 (coupé sur 2 lignes dans le PDF : retrouvé par le SIREN 403 419 393)",
+      "logo": "v7.jpg"
     },
     {
       "name": "VPM",
@@ -116,6 +117,10 @@
       "size_system": "US",
       "size_chart": "Chaussures",
       "default_type": "shoes",
+      "version": 2,
+      "version_label": "VPM V2",
+      "notes": "SKU dans la désignation (« SKU: F11000410 ») ; pointures codées M08 = 8. Marque non écrite sur la facture : à compléter si besoin.",
+      "logo": "vpm.png",
       "total_label": "Subtotal (EUR)",
       "size_pattern": "letter_code",
       "reference": {
@@ -123,11 +128,7 @@
         "units": 52,
         "total": 2820.0
       },
-      "version": 2,
-      "version_label": "VPM V2",
-      "created": "2026-11-30",
-      "notes": "SKU dans la désignation (« SKU: F11000410 ») ; pointures codées M08 = 8. Marque non écrite sur la facture : à compléter si besoin.",
-      "logo": "vpm.png"
+      "created": "2026-11-30"
     }
   ]
 }

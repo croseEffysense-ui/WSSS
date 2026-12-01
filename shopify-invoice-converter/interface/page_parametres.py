@@ -8,10 +8,10 @@ import streamlit as st
 
 from stockage.config import get_store, template_columns
 
-from .editeur_config import render_business_config, render_raw_json
+from .editeur_config import BUSINESS_SECTIONS, render_business_config, render_raw_json
 from .etat import (
-    S_CONVERT, S_DATA, S_HEALTH, S_SHEET, SETTINGS_SECTIONS, health_points, init_store, log, open_section,
-    read_secrets, ss,
+    ANALYZE, S_CONVERT, S_DATA, S_HEALTH, S_SHEET, SETTINGS_SECTIONS, SUPPLIERS, health_points, init_store, log,
+    open_section, read_secrets, ss,
 )
 from .onglets_diagnostic import render_diagnostics
 
@@ -92,11 +92,10 @@ def _storage_settings(store_error: Optional[str]) -> None:
 
 def _health_settings() -> None:
     st.caption(
-        "Points de la configuration métier à compléter ou à corriger (marques, types, Product Types, collections, "
-        "modèles de facture, tailles). Corrigez-les dans la section « 🗂️ Données métier » : ce diagnostic "
-        "se met à jour à chaque enregistrement."
+        "Points de la configuration métier à compléter ou à corriger (familles de produits, marques, collections, "
+        "tableaux de tailles, modèles de facture). « Corriger » ouvre le bon écran de « 🗂️ Données métier » : "
+        "ce diagnostic se met à jour à chaque enregistrement."
     )
-    st.button("🗂️ Ouvrir les données métier", on_click=open_section, args=(S_DATA,), key="health-to-data")
     health, error = health_points()
     if error:
         st.error(f"Configuration illisible : {error}")
@@ -105,7 +104,20 @@ def _health_settings() -> None:
         st.success("Configuration complète ✅")
         return
     st.warning(f"**{len(health)} point(s) de configuration à compléter**")
-    st.markdown("\n".join(f"- {h}" for h in health))
+    for n, h in enumerate(health):
+        screen = next((s for s in BUSINESS_SECTIONS if h.startswith(s)), "")
+        c_text, c_fix = st.columns([5, 1], vertical_alignment="center")
+        c_text.markdown(f"- {h}")
+        if screen:
+            c_fix.button("Corriger", key=f"health-fix-{n}", on_click=open_section, args=(S_DATA, screen), width="stretch")
+        elif "format" in h.lower() or "modèle" in h.lower():
+            c_fix.button("Corriger", key=f"health-fix-{n}", on_click=_open_suppliers, width="stretch",
+                         help="🗂️ Gérer les fournisseurs")
+
+
+def _open_suppliers() -> None:
+    """Callback : vue « 🗂️ Gérer les fournisseurs » (modèles de facture) de la page Analyser une facture."""
+    ss.page, ss.model = ANALYZE, SUPPLIERS
 
 
 def render_settings(store_error: Optional[str]) -> None:

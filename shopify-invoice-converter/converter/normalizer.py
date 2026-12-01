@@ -199,7 +199,7 @@ def normalize_item(
     if not brand and default_vendor:
         brand = default_vendor
     elif not brand:
-        warnings.append(("Marque non reconnue : le champ Vendor sera vide. Ajoutez la marque dans Paramètres Shopify → Données métier → « 1 · Marques » "
+        warnings.append(("Marque non reconnue : le champ Vendor sera vide. Ajoutez la marque dans Paramètres Shopify → Données métier → « 🏷️ Marques » "
                          "(onglet brands du Sheet), ou renseignez la « marque par défaut » du modèle fournisseur. Vous pouvez aussi la choisir à l'étape 3."))
 
     rule, remaining = detect_type(remaining, rules["product_types"])
@@ -209,13 +209,13 @@ def normalize_item(
     type_key = rule["type_key"] if rule else ""
     label = rule["label"] if rule else ""
     if not rule:
-        warnings.append(("Type de produit non reconnu : aucun mot-clé de « 2 · Types de produit » (onglet product_types) n'apparaît dans la désignation. "
-                     "Ajoutez le mot qui désigne ce produit (ex. « hoodie ») à la bonne ligne, ou choisissez le Type à l'étape 3."))
+        warnings.append(("Type de produit non reconnu : aucun mot d'une famille de « 👕 Familles de produits » (onglet product_types) n'apparaît dans la désignation. "
+                     "Ajoutez le mot qui désigne ce produit (ex. « hoodie ») à la bonne famille, ou choisissez le Type à l'étape 3."))
     product_type = type_mapping.get(type_key, "") if type_key else ""
     if rule and not product_type:
-        warnings.append((f"Type Shopify vide : le produit est reconnu comme « {label or type_key} » (clé interne « {type_key} »), mais la table "
-                       f"« 5 · Type Shopify » (onglet type_mapping) n'a pas de valeur pour « {type_key} ». Saisissez-y le nom EXACT du Product Type "
-                       "de votre boutique (ex. « Chaussures »), ou choisissez-le à l'étape 3."))
+        warnings.append((f"Type Shopify vide : le produit est reconnu comme « {label or type_key} », mais la fiche de cette famille "
+                       f"(« 👕 Familles de produits », onglet type_mapping, code « {type_key} ») n'a pas de Type Shopify. Saisissez-y le nom EXACT "
+                       "du Product Type de votre boutique (ex. « Chaussures »), ou choisissez-le à l'étape 3."))
 
     tokens = remaining.split()
     opt = {"n1": "", "v1": "", "n2": "", "v2": ""}

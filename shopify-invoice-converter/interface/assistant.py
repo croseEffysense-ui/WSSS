@@ -36,6 +36,7 @@ from converter.template_builder import (
 )
 
 from stockage.config import load_formats, load_json, own_identifiers, save_json
+from stockage.fiches_config import families_from_docs
 from stockage.sources import DOC_FORMATS, StorageError
 
 log = logging.getLogger("converter.wizard")
@@ -533,10 +534,12 @@ def _step_save(w: dict, proposal: Proposal, ev: Evaluation, templates: dict, map
     vendor = c_vendor.text_input(
         "Marque à utiliser si la désignation n'en contient pas (seulement si le fournisseur EST la marque)",
         value=w.get("vendor", template.get("default_vendor", "")), key="wiz-vendor")
-    types = [NONE, *(r["type_key"] for r in load_json("product_rules.json").get("product_types", []))]
+    families = {f.type_key: f.name for f in families_from_docs(load_json("product_rules.json"), {}, {})}  # code -> nom affiché
+    types = [NONE, *families]
     current = w.get("type", template.get("default_type") or NONE)
-    dtype = c_type.selectbox("Type de produit si rien ne le reconnaît", types, index=types.index(current) if current in types else 0,
-                             key="wiz-type", help="Ex. « shoes » pour un fournisseur de chaussures.")
+    dtype = c_type.selectbox("Famille de produits si rien ne la reconnaît", types, index=types.index(current) if current in types else 0,
+                             format_func=lambda k: families.get(k, k), key="wiz-type",
+                             help="Ex. « Shoes » pour un fournisseur de chaussures.")
     w["vendor"], w["type"] = vendor, dtype
     # contrôles recalculés ici (nom, remplacement confirmé) + blocages des factures supplémentaires de l'écran 5
     printed = w.get("printed", ev.total.value if ev.total else None) if "printed" in w else (ev.total.value if ev.total else None)

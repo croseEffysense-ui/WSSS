@@ -1,4 +1,4 @@
-"""Bandeau commun à toutes les pages (logo, titre, planche animée, aide) et fil d'Ariane."""
+"""Bandeau commun à toutes les pages (logo, titre, planche animée) et fil d'Ariane."""
 from __future__ import annotations
 
 import base64
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from .etat import ANALYZE, HOME, SETTINGS, SETTINGS_SECTIONS, WIZARD, go, ss
+from .etat import ANALYZE, HOME, SETTINGS, SETTINGS_SECTIONS, SUPPLIERS, WIZARD, go, ss
 
 BRAND_LOGO = Path(__file__).resolve().parent.parent / "assets" / "brand" / "wallstreet-logo.png"
 HEADER_TAGLINE = "Factures fournisseurs → CSV Shopify"
@@ -19,7 +19,7 @@ def _brand_logo_b64(path: str, mtime: float) -> str:
 
 
 def render_header() -> None:
-    """Bandeau commun à toutes les pages : logo, titre, accroche, planche animée et bouton Aide.
+    """Bandeau commun à toutes les pages, sur toute la largeur : logo, titre, accroche et planche animée.
 
     HTML/CSS injecté via st.html : classes préfixées `ws-hdr-` pour ne rien toucher d'autre, couleurs en
     `currentColor` pour suivre le thème clair/sombre, aucune ressource externe. Fragilité : dépend du rendu
@@ -84,33 +84,21 @@ def render_header() -> None:
     # Planche dessinée en CSS (st.html filtre le SVG) : plateau à kicktails + deux roues orange
     board = ('<span class="ws-hdr-deck"><span class="ws-hdr-plank"></span>'
              '<span class="ws-hdr-wheel ws-hdr-w1"></span><span class="ws-hdr-wheel ws-hdr-w2"></span></span>')
-    c_title, c_buttons = st.columns([3, 1], vertical_alignment="center")
-    with c_title:
-        st.html(
-            css + '<div class="ws-hdr">' + logo
-            + '<div><h1 class="ws-hdr-title">Wall Street Skateshop <span class="ws-hdr-tag">Shopify Tools</span></h1>'
-            + f'<div class="ws-hdr-tagline">{HEADER_TAGLINE}</div></div>'
-            + '<div class="ws-hdr-track" aria-hidden="true"><div class="ws-hdr-curb"></div>'
-            + f'<div class="ws-hdr-mover">{board}</div></div></div>'
-        )
-    with c_buttons:
-        with st.popover("❓ Aide", width="stretch"):
-            st.markdown(
-                "1. **Choisissez** le modèle de facture du fournisseur (ou la détection automatique). Fournisseur absent : "
-                "« ➕ Créer un nouveau modèle » vous guide pas à pas.\n"
-                "2. **Déposez** la facture ou le BL (PDF texte) : un contrôle vérifie que le PDF correspond bien à ce fournisseur.\n"
-                "3. **Vérifiez** les lignes extraites ; corrigez dans le tableau si besoin.\n"
-                "4. **Téléchargez** le CSV et importez-le dans Shopify.\n\n"
-                "Les alertes ⚠️ indiquent ce qui mérite un coup d'œil (marque inconnue, total incohérent…).\n\n"
-                "Réglages, configuration et diagnostic : page **⚙️ Paramètres Shopify**, depuis l'accueil 🏠."
-            )
+    st.html(
+        css + '<div class="ws-hdr">' + logo
+        + '<div><h1 class="ws-hdr-title">Wall Street Skateshop <span class="ws-hdr-tag">Shopify Tools</span></h1>'
+        + f'<div class="ws-hdr-tagline">{HEADER_TAGLINE}</div></div>'
+        + '<div class="ws-hdr-track" aria-hidden="true"><div class="ws-hdr-curb"></div>'
+        + f'<div class="ws-hdr-mover">{board}</div></div></div>'
+    )
 
 
 def render_breadcrumb() -> None:
     """Fil d'Ariane (page courante en gras) et retour à l'accueil, sur toutes les pages sauf l'accueil."""
     trail = ["🏠 Accueil"]
     if ss.page == ANALYZE:
-        step = {None: "Choix du modèle", WIZARD: "Assistant de création de modèle"}.get(ss.model, f"Modèle {ss.model}")
+        step = {None: "Choix du modèle", WIZARD: "Assistant de création de modèle",
+                SUPPLIERS: "🗂️ Gérer les fournisseurs"}.get(ss.model, f"Modèle {ss.model}")
         trail += ["🧾 Analyser une facture", step]
     elif ss.page == SETTINGS:
         trail += ["⚙️ Paramètres Shopify", SETTINGS_SECTIONS[ss.settings_section]]

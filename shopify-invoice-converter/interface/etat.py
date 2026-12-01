@@ -27,6 +27,8 @@ SETTINGS_SECTIONS = {
 }
 # Modèle choisi sur la page d'accueil (None = accueil, WIZARD = assistant de création)
 WIZARD = "__assistant__"
+# Vue « Gérer les fournisseurs » (modèles de facture), sous-vue de la grille comme l'assistant
+SUPPLIERS = "__fournisseurs__"
 
 ss = st.session_state
 
@@ -56,9 +58,15 @@ def go(page: str) -> None:
     ss.page = page
 
 
-def open_section(section: str) -> None:
-    """Ouvre une section de la page Paramètres Shopify (depuis l'accueil ou un lien interne)."""
+def open_section(section: str, business: str = "") -> None:
+    """Ouvre une section de la page Paramètres Shopify (depuis l'accueil ou un lien interne).
+
+    `business` : sous-section de Données métier à afficher (ex. « 👕 Familles de produits »).
+    """
     ss.page, ss.settings_section, ss.w_section = SETTINGS, section, section
+    if business:
+        ss.business_section = business
+        ss.pop("w_business_section", None)  # le sélecteur reprend business_section
 
 
 # ----------------------------- Connexion à la configuration -----------------------------

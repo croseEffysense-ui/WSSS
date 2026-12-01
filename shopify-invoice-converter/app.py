@@ -17,10 +17,10 @@ from converter.sizes import DOC_SIZES, chart_names, charts_from_doc
 from stockage.config import load_formats, load_json, set_store, template_columns
 from stockage.journal import setup_logging
 
-from interface.accueil import back_home, render_home, render_landing, use_model
+from interface.accueil import back_home, render_home, render_landing, render_suppliers, use_model
 from interface.assistant import render_wizard
 from interface.bandeau import render_breadcrumb, render_header
-from interface.etat import HOME, S_DATA, SETTINGS, WIZARD, AppData, init_session, init_store, open_section, ss
+from interface.etat import HOME, S_DATA, SETTINGS, SUPPLIERS, WIZARD, AppData, init_session, init_store, open_section, ss
 from interface.page_analyse import render_convert, render_model_header
 from interface.page_parametres import render_settings
 
@@ -76,11 +76,13 @@ except (OSError, ValueError) as exc:  # template personnalisé illisible : on re
 
 # ----------------------------- Mise en page -----------------------------
 model_cards_list = model_cards(data.formats_doc, data.profiles, data.templates)
-if ss.model not in (None, AUTO, WIZARD) and ss.model not in {c.name for c in model_cards_list}:
+if ss.model not in (None, AUTO, WIZARD, SUPPLIERS) and ss.model not in {c.name for c in model_cards_list}:
     st.info(f"Le modèle « {ss.model} » n'existe plus dans la configuration : choisissez-en un autre.")
     ss.model = None
 if ss.model is None:
     render_home(model_cards_list, data.templates)
+elif ss.model == SUPPLIERS:
+    render_suppliers()
 elif ss.model == WIZARD:
     render_wizard(on_exit=back_home, on_use=partial(use_model, data.templates))
 else:

@@ -10,6 +10,9 @@ import pandas as pd
 from converter.formats import formats_from_doc
 from converter.sizes import chart_names, validate_charts
 
+from .fiches_config import (
+    SCREEN_BRANDS, SCREEN_COLLECTIONS, SCREEN_FAMILIES, SCREEN_SIZES, families_from_docs, keyword_conflicts,
+)
 from .sources import DEFAULT_OWN_IDENTIFIERS, DOC_FORMATS, DOC_RULES, VALID_KINDS, ConfigStore, LocalJsonStore
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -64,6 +67,7 @@ def config_health(
     """
     issues: list[str] = []
     templates: dict[str, dict] = {}
+    families = families_from_docs(rules, mapping, collections)
     if formats is not None:
         profiles, templates, problems = formats_from_doc(formats)
         if not profiles and not templates:
@@ -72,29 +76,29 @@ def config_health(
     if sizes is not None:
         issues += [f"Tailles : {e}" for e in validate_charts(sizes.get("charts", []))]
         known = {c.lower() for c in chart_names(sizes)}
-        used = [(f"type « {r['type_key']} »", r.get("size_chart", "")) for r in rules.get("product_types", [])]
+        used = [(f"famille {f.name}", f.size_chart) for f in families]
         used += [(f"modèle « {n} »", t.get("size_chart", "")) for n, t in templates.items()]
         missing = [f"{who} → « {chart} »" for who, chart in used if chart and chart.lower() not in known]
         if missing:
-            issues.append(f"3 · Tailles : tableau(x) introuvable(s) : {', '.join(missing)}")
+            issues.append(f"{SCREEN_SIZES} : tableau(x) introuvable(s) : {', '.join(missing)}")
     if "own_identifiers" in rules and not own_identifiers(rules):
         issues.append("Réglages : aucun de nos identifiants (n° de TVA, domaine) : le nôtre pourrait être pris pour celui d'un fournisseur")
     if not rules.get("brands"):
-        issues.append("1 · Marques : aucune marque définie")
-    missing = [r["type_key"] for r in rules.get("product_types", []) if not mapping.get(r["type_key"])]
+        issues.append(f"{SCREEN_BRANDS} : aucune marque définie")
+    missing = [f.name for f in families if not mapping.get(f.type_key)]
     if missing:
-        issues.append(f"5 · Type Shopify : {len(missing)} type(s) de produit sans Type Shopify : {', '.join(missing)}")
-    types = rules.get("product_types", [])
-    bad_kind = [r["type_key"] for r in types if r.get("kind") not in VALID_KINDS]
+        issues.append(f"{SCREEN_FAMILIES} : {len(missing)} famille(s) sans Type Shopify : {', '.join(missing)}")
+    bad_kind = [f.name for f in families if f.kind not in VALID_KINDS]
     if bad_kind:
-        issues.append(f"2 · Types de produit : « Variantes créées » invalide pour : {', '.join(bad_kind)} "
+        issues.append(f"{SCREEN_FAMILIES} : « Variantes créées » invalide pour : {', '.join(bad_kind)} "
                       f"(valeurs permises : {', '.join(VALID_KINDS)})")
-    keys = [r["type_key"] for r in types]
+    keys = [f.type_key for f in families]
     dupes = sorted({k for k in keys if keys.count(k) > 1})
     if dupes:
-        issues.append(f"2 · Types de produit : code du type en double : {', '.join(dupes)}")
+        issues.append(f"{SCREEN_FAMILIES} : code interne en double (Google Sheet, onglet product_types) : {', '.join(dupes)}")
+    issues += [f"{SCREEN_FAMILIES} : {m}" for found in keyword_conflicts(families).values() for m in found]
     if not collections.get("allowed"):
-        issues.append("6 · Collections : aucune collection Shopify listée")
+        issues.append(f"{SCREEN_COLLECTIONS} : aucune collection Shopify listée")
     return issues
 
 

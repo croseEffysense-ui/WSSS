@@ -33,7 +33,7 @@ class TypeCount:
     refs: int = 0  # SKU distincts
     value: float = 0.0  # somme cost × qty (même formule que l'indicateur « Valeur d'achat »)
     unknown: bool = False
-    shopify_type_missing: bool = False  # type reconnu mais table « 5 · Type Shopify » vide
+    shopify_type_missing: bool = False  # famille reconnue mais sans Type Shopify (fiche « 👕 Familles de produits »)
 
 
 def type_icon(type_key: str, kind: str) -> str:
