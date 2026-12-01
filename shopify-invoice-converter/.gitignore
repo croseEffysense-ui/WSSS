@@ -12,3 +12,5 @@ output/
 logs/
 # Filet golden : sorties complètes des vraies factures, sur ce PC uniquement
 tests/golden/_local/
+# Records du mini-jeu en mode local (partagés via le Google Sheet en production)
+config/scores.json

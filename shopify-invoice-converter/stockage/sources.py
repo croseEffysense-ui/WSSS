@@ -34,6 +34,7 @@ DOC_RULES = "product_rules.json"
 DOC_MAPPING = "product_type_mapping.json"
 DOC_COLLECTIONS = "collections.json"
 DOC_FORMATS = "supplier_formats.json"
+DOC_SCORES = "scores.json"  # records du mini-jeu du bandeau (stockage/records.py)
 
 # Nos identifiants (Wall Street) : jamais proposés comme ceux d'un fournisseur. Valeur par défaut pour les
 # configurations créées avant ce réglage (ligne « own_identifiers » absente de l'onglet settings).
@@ -52,6 +53,7 @@ SHEET_SCHEMAS: dict[str, list[str]] = {
     "title_ignore": ["word"],
     "supplier_formats": ["name", "columns", "notes"],
     "size_conversions": ["chart", "system", "from", "to"],
+    "scores": ["pseudo", "score", "date"],  # records du mini-jeu, partagés par l'équipe
 }
 # Colonnes facultatives : lues si présentes (Sheets créés avant leur ajout), toujours écrites
 SHEET_OPTIONAL: dict[str, list[str]] = {
@@ -66,6 +68,7 @@ DOC_SHEETS: dict[str, list[str]] = {
     DOC_COLLECTIONS: ["collections_allowed", "collections_by_type", "collections_by_brand"],
     DOC_FORMATS: ["supplier_formats"],
     DOC_SIZES: ["size_conversions"],
+    DOC_SCORES: ["scores"],
 }
 ALL_SHEETS = list(SHEET_SCHEMAS)
 VALID_KINDS = ["deck", "wheel", "apparel", "cap", "other"]
@@ -261,6 +264,8 @@ def sheets_to_doc(name: str, sheets: Mapping[str, Rows]) -> dict:
         return {"formats": formats}
     if name == DOC_SIZES:
         return {"charts": [{k: r[k] for k in SHEET_SCHEMAS["size_conversions"]} for r in t("size_conversions") if r["chart"]]}
+    if name == DOC_SCORES:
+        return {"scores": [{k: r[k] for k in SHEET_SCHEMAS["scores"]} for r in t("scores") if r["pseudo"] or r["score"]]}
     raise StorageError(f"Document de configuration inconnu : {name}")
 
 
@@ -316,6 +321,8 @@ def doc_to_sheets(name: str, data: Mapping) -> dict[str, Rows]:
                 [[str(r.get(k, "")) for k in SHEET_SCHEMAS["size_conversions"]] for r in data.get("charts", [])],
             )
         }
+    if name == DOC_SCORES:
+        return {"scores": sheet("scores", [[str(r.get(k, "")) for k in SHEET_SCHEMAS["scores"]] for r in data.get("scores", [])])}
     raise StorageError(f"Document de configuration inconnu : {name}")
 
 
@@ -368,14 +375,21 @@ class SheetsStore:
             if not todo:
                 continue
             try:
-                source = self._seed.load(doc) if self._seed else {}
+                # Records : toujours un onglet neuf (les parties jouées en local ne sont pas recopiées)
+                source = self._seed.load(doc) if self._seed and doc != DOC_SCORES else {}
             except (OSError, ValueError) as exc:
                 log.warning("Graine locale illisible pour %s (%s) : onglets créés vides", doc, exc)
                 source = {}
             rows = doc_to_sheets(doc, source)
             for s in todo:
                 log.info("Initialisation de l'onglet « %s » (%d ligne(s))", s, len(rows[s]) - 1)
-                self._gw.write(s, rows[s])
+                try:
+                    self._gw.write(s, rows[s])
+                except StorageError as exc:
+                    if doc != DOC_SCORES:
+                        raise
+                    # Onglet des records non créé (Sheet en lecture seule…) : toléré, la config se charge quand même
+                    log.warning("Onglet « %s » non créé (records indisponibles) : %s", s, exc)
 
     def _bundle(self) -> dict[str, Rows]:
         with self._lock:

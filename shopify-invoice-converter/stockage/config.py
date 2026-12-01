@@ -13,7 +13,8 @@ from converter.sizes import chart_names, validate_charts
 from .fiches_config import (
     SCREEN_BRANDS, SCREEN_COLLECTIONS, SCREEN_FAMILIES, SCREEN_SIZES, families_from_docs, keyword_conflicts,
 )
-from .sources import DEFAULT_OWN_IDENTIFIERS, DOC_FORMATS, DOC_RULES, VALID_KINDS, ConfigStore, LocalJsonStore
+from . import records
+from .sources import DEFAULT_OWN_IDENTIFIERS, DOC_FORMATS, DOC_RULES, DOC_SCORES, VALID_KINDS, ConfigStore, LocalJsonStore
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 CONFIG_DIR = BASE_DIR / "config"
@@ -47,7 +48,25 @@ def save_json(name: str, data: dict) -> None:
     get_store().save(name, data)
 
 
-def load_formats() -> tuple[dict[str, list[str]], dict[str, dict], list[str]]:
+def load_scores() -> list[dict]:
+    """Records du mini-jeu, classés ; liste vide si le fichier local ou l'onglet « scores » manque encore."""
+    try:
+        return records.top(load_json(DOC_SCORES).get("scores", []))
+    except FileNotFoundError:
+        return []
+
+
+def save_scores(scores: list[dict]) -> None:
+    """Enregistre les records (déjà classés et limités au top 10 par stockage/records.py)."""
+    save_json(DOC_SCORES, {"scores": [{k: str(r[k]) for k in ("pseudo", "score", "date")} for r in scores]})
+
+
+def refresh_store() -> None:
+    """Relit le stockage au prochain chargement (records d'un collègue enregistrés entre-temps)."""
+    get_store().refresh()
+
+
+def load_formats() ->tuple[dict[str, list[str]], dict[str, dict], list[str]]:
     """Tous les formats enregistrés : (fin de ligne {nom: colonnes}, modèles par en-têtes {nom: modèle}, problèmes)."""
     return formats_from_doc(load_json(DOC_FORMATS))
 

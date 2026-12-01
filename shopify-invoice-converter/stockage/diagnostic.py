@@ -24,6 +24,7 @@ from .sources import (
     DOC_COLLECTIONS,
     DOC_MAPPING,
     DOC_RULES,
+    DOC_SCORES,
     SCOPES,
     SHEET_SCHEMAS,
     ConfigStore,
@@ -363,9 +364,11 @@ def run_diagnostics(
         from .sources import LocalJsonStore
         store = build_store(secrets, env, local_store or LocalJsonStore(CONFIG_DIR))
         rules, mapping, coll = store.load(DOC_RULES), store.load(DOC_MAPPING), store.load(DOC_COLLECTIONS)
+        scores = store.load(DOC_SCORES).get("scores", [])  # onglet « scores » : records du mini-jeu (vide accepté)
         return "ok", (
             f"Chargement complet réussi : {len(rules['brands'])} marque(s), {len(rules['colors'])} couleur(s), "
-            f"{len(rules['product_types'])} type(s), {len(mapping)} mapping(s), {len(coll['allowed'])} collection(s)."
+            f"{len(rules['product_types'])} type(s), {len(mapping)} mapping(s), {len(coll['allowed'])} collection(s), "
+            f"{len(scores)} record(s) du mini-jeu."
         ), ""
     add("Chargement complet (comme l'application)", full_step, needs="chain")
 

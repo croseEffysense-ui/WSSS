@@ -7,6 +7,7 @@ from pathlib import Path
 import streamlit as st
 
 from .etat import ANALYZE, HOME, PREFS, SETTINGS, SETTINGS_SECTIONS, SUPPLIERS, WIZARD, go, ss
+from .jeu_piste import render_track_game
 
 BRAND_LOGO = Path(__file__).resolve().parent.parent / "assets" / "brand" / "wallstreet-logo.png"
 HEADER_TAGLINE = "Factures fournisseurs → CSV Shopify"
@@ -20,6 +21,9 @@ def _brand_logo_b64(path: str, mtime: float) -> str:
 
 def render_header() -> None:
     """Bandeau commun à toutes les pages, sur toute la largeur : logo, titre, accroche et planche animée.
+
+    La piste (planche, trottoir, mini-jeu) est un composant à part, juste dessous : interface/jeu_piste.py.
+    Les deux sont regroupés dans le conteneur `ws-hdr` (6 px d'écart, comme l'ancien espacement du bandeau).
 
     HTML/CSS injecté via st.html : classes préfixées `ws-hdr-` pour ne rien toucher d'autre, couleurs en
     `currentColor` (et ses mélanges color-mix) pour suivre le thème clair/sombre, aucune ressource externe. Fragilité : dépend du rendu
@@ -46,53 +50,25 @@ def render_header() -> None:
                   background: #ff5a1f; color: #fff; white-space: nowrap; }
     /* Texte atténué par mélange plutôt qu'opacité : contraste ≥ 7:1 sur les deux thèmes */
     .ws-hdr-tagline { margin-top: .3rem; color: color-mix(in srgb, currentColor 75%, transparent); font-size: .95rem; }
-    /* Piste : ligne de sol + trottoir ; overflow caché pour que la planche entre et sorte du cadre */
-    .ws-hdr-track { position: relative; flex-basis: 100%; height: 40px; overflow: hidden; }
-    .ws-hdr-track::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
-                           background: currentColor; opacity: .3; }
-    .ws-hdr-curb { position: absolute; left: 60%; bottom: 2px; width: 38px; height: 7px; border-radius: 2px 2px 0 0;
-                   border-top: 3px solid #ff5a1f; background: color-mix(in srgb, currentColor 30%, transparent); }
-    /* Planche : `mover` traverse la piste, `deck` fait l'ollie au passage du trottoir */
-    .ws-hdr-mover { position: absolute; inset: 0; transform: translateX(calc(8% + 64px)); }
-    .ws-hdr-deck { position: absolute; left: -64px; bottom: 2px; width: 56px; height: 18px; }
-    .ws-hdr-plank { position: absolute; left: 7px; right: 7px; top: 5px; height: 4px; border-radius: 2px;
-                    background: currentColor; }
-    .ws-hdr-plank::before, .ws-hdr-plank::after { content: ""; position: absolute; top: 0; width: 9px; height: 4px;
-                                                  border-radius: 2px; background: currentColor; }
-    .ws-hdr-plank::before { left: -7px; transform-origin: right center; transform: rotate(25deg); }
-    .ws-hdr-plank::after { right: -7px; transform-origin: left center; transform: rotate(-25deg); }
-    .ws-hdr-wheel { position: absolute; bottom: 0; width: 8px; height: 8px; border-radius: 50%; background: #ff5a1f; }
-    .ws-hdr-w1 { left: 11px; } .ws-hdr-w2 { left: 37px; }
+    /* Piste, trottoir et planche : déplacés avec le mini-jeu dans interface/jeu_piste.py */
     @media (prefers-reduced-motion: no-preference) {
-      /* Un passage de ~5 s toutes les 16 s, départ après 3 s pour ne pas rejouer dès qu'on clique */
-      .ws-hdr-mover { transform: translateX(0); animation: ws-hdr-roll 16s linear 3s infinite backwards; }
-      .ws-hdr-deck { animation: ws-hdr-ollie 16s linear 3s infinite; }
-      /* Survol du bandeau : le logo fait un kickflip */
-      .ws-hdr:hover .ws-hdr-logo { animation: ws-hdr-kickflip .7s ease-out; }
-    }
-    @keyframes ws-hdr-roll { 0% { transform: translateX(0); } 35%, 100% { transform: translateX(calc(100% + 64px)); } }
-    @keyframes ws-hdr-ollie {
-      0%, 16% { transform: none; }
-      18% { transform: translateY(-5px) rotate(-14deg); }
-      21% { transform: translateY(-18px) rotate(0); }
-      24% { transform: translateY(-5px) rotate(6deg); }
-      25.5%, 100% { transform: none; }
+      /* Survol du bandeau (piste comprise) : le logo fait un kickflip */
+      .st-key-ws-hdr:hover .ws-hdr-logo { animation: ws-hdr-kickflip .7s ease-out; }
     }
     @keyframes ws-hdr-kickflip { 0% { transform: none; } 50% { transform: translateY(-6px) rotateY(180deg); }
                                  100% { transform: rotateY(360deg); } }
     @media (max-width: 640px) { .ws-hdr-tagline { font-size: .85rem; } }
     </style>
     """
-    # Planche dessinée en CSS (st.html filtre le SVG) : plateau à kicktails + deux roues orange
-    board = ('<span class="ws-hdr-deck"><span class="ws-hdr-plank"></span>'
-             '<span class="ws-hdr-wheel ws-hdr-w1"></span><span class="ws-hdr-wheel ws-hdr-w2"></span></span>')
-    st.html(
-        css + '<div class="ws-hdr">' + logo
-        + '<div><h1 class="ws-hdr-title">Wall Street Skateshop <span class="ws-hdr-tag">Shopify Tools</span></h1>'
-        + f'<div class="ws-hdr-tagline">{HEADER_TAGLINE}</div></div>'
-        + '<div class="ws-hdr-track" aria-hidden="true"><div class="ws-hdr-curb"></div>'
-        + f'<div class="ws-hdr-mover">{board}</div></div></div>'
-    )
+    # Planche dessinée en CSS (st.html filtre le SVG) : plateau à kicktails + deux roues orange.
+    # Elle vit désormais dans la piste du mini-jeu (interface/jeu_piste.py), avec le même dessin.
+    with st.container(key="ws-hdr", gap=6):
+        st.html(
+            css + '<div class="ws-hdr">' + logo
+            + '<div><h1 class="ws-hdr-title">Wall Street Skateshop <span class="ws-hdr-tag">Shopify Tools</span></h1>'
+            + f'<div class="ws-hdr-tagline">{HEADER_TAGLINE}</div></div></div>'
+        )
+        render_track_game()
 
 
 def render_prefs_button() -> None:

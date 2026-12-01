@@ -1,14 +1,24 @@
-"""Vue Préférences (roue crantée en haut à gauche) : apparence de l'application ; la connexion viendra ici."""
+"""Vue Préférences (roue crantée en haut à gauche) : apparence, records du mini-jeu ; la connexion viendra ici."""
 from __future__ import annotations
 
+import logging
+
+import pandas as pd
 import streamlit as st
+
+from stockage import records
+from stockage.config import load_scores, save_scores
 
 from .etat import ss
 from .theme import THEMES, request_theme, theme_choice
 
+log = logging.getLogger("converter.app")
+MEDALS = {1: "🥇", 2: "🥈", 3: "🥉"}
+
 
 def render_preferences() -> None:
-    """Deux cartes : le thème (clair, sombre ou comme l'ordinateur) et l'emplacement réservé au compte."""
+    """Deux cartes : le thème (clair, sombre ou comme l'ordinateur) et l'emplacement réservé au compte ;
+    dessous, le tableau des records du mini-jeu du bandeau."""
     st.subheader("Préférences")
     c_look, c_account = st.columns(2, gap="large")
     with c_look, st.container(border=True, key="ws-card-prefs-theme"):
@@ -25,3 +35,56 @@ def render_preferences() -> None:
     with c_account, st.container(border=True, key="ws-card-prefs-account"):
         st.markdown("#### 👤 Compte")
         st.info("Bientôt : connexion pour retrouver vos préférences sur tous les postes.")
+    render_records()
+
+
+def _ask_reset() -> None:
+    ss["ws_game_confirm_reset"] = True
+
+
+def _cancel_reset() -> None:
+    ss.pop("ws_game_confirm_reset", None)
+
+
+def _do_reset() -> None:
+    """Remise à zéro confirmée : l'onglet « scores » (ou scores.json) ne garde que son en-tête."""
+    ss.pop("ws_game_confirm_reset", None)
+    try:
+        save_scores([])
+        ss.pop("ws_game_flash", None)
+        log.info("Mini-jeu : records remis à zéro")
+        st.toast("Records remis à zéro.", icon="🗑️")
+    except (OSError, ValueError) as exc:
+        log.error("Mini-jeu : remise à zéro impossible : %s", exc)
+        st.toast(f"Remise à zéro impossible : {exc}", icon="⚠️")
+
+
+def render_records() -> None:
+    """Classement du mini-jeu (rang, pseudo, score, date), top 3 mis en valeur, remise à zéro avec confirmation."""
+    with st.container(border=True, key="ws-card-prefs-records"):
+        st.markdown(f"#### 🏆 Records du mini-jeu · top {records.MAX_RECORDS}")
+        st.caption("Clique sur la piste du bandeau (ou Tab puis Entrée) pour jouer ; espace, flèche haut ou clic "
+                   "pour sauter. Records partagés par toute l'équipe, une ligne par pseudo.")
+        try:
+            board = load_scores()
+        except (OSError, ValueError) as exc:
+            st.warning(f"Records indisponibles : {exc}")
+            return
+        if not board:
+            st.info("Aucun record pour l'instant : à toi de lancer la première partie !")
+            return
+        table = pd.DataFrame([
+            {"Rang": f"{MEDALS.get(i, '')} {i}".strip(), "Pseudo": r["pseudo"], "Score": f"{r['score']} m",
+             "Date": r["date"]}
+            for i, r in enumerate(board, 1)
+        ])
+        # Top 3 en gras sur fond orange léger (lisible sur les deux thèmes)
+        top3 = lambda row: ["font-weight: 700; background-color: rgba(255, 90, 31, .14)" if row.name < 3 else ""] * len(row)  # noqa: E731
+        st.dataframe(table.style.apply(top3, axis=1), hide_index=True, width="stretch")
+        if ss.get("ws_game_confirm_reset"):
+            st.warning("Effacer les records de toute l'équipe ? Cette action est définitive.")
+            c_yes, c_no, _ = st.columns([1, 1, 3])
+            c_yes.button("Oui, tout effacer", type="primary", on_click=_do_reset, key="ws_game_reset_yes")
+            c_no.button("Annuler", on_click=_cancel_reset, key="ws_game_reset_no")
+        else:
+            st.button("🗑️ Remettre les records à zéro", type="tertiary", on_click=_ask_reset, key="ws_game_reset")
