@@ -1,5 +1,10 @@
 """Records du mini-jeu du bandeau : classement, validation du score et du pseudo, onglet « scores » du Sheet."""
 
+import math
+import random
+import re
+from pathlib import Path
+
 import pytest
 
 from aides import FakeGateway, _local, _strip
@@ -16,20 +21,22 @@ def test_rank_best_first_and_older_wins_ties():
     assert [r["pseudo"] for r in board] == ["A", "C", "B"]
 
 
-def test_top_keeps_ten_and_one_line_per_pseudo():
-    many = [_r(f"Joueur {i}", 10 * i) for i in range(1, 15)] + [_r("joueur 14", 5), _r("JOUEUR 14", 999)]
+def test_top_keeps_max_records_and_one_line_per_pseudo():
+    n = records.MAX_RECORDS
+    many = [_r(f"Joueur {i}", 10 * i) for i in range(1, n + 5)] + [_r(f"joueur {n + 4}", 5), _r(f"JOUEUR {n + 4}", 9999)]
     board = records.top(many)
-    assert len(board) == records.MAX_RECORDS
-    assert board[0] == _r("JOUEUR 14", 999)  # meilleur score du pseudo, casse ignorée
-    assert sum(r["pseudo"].casefold() == "joueur 14" for r in board) == 1
+    assert records.MAX_RECORDS == 50 and len(board) == n
+    assert board[0] == _r(f"JOUEUR {n + 4}", 9999)  # meilleur score du pseudo, casse ignorée
+    assert sum(r["pseudo"].casefold() == f"joueur {n + 4}" for r in board) == 1
 
 
-def test_add_score_replaces_only_if_better_and_drops_eleventh():
-    board = [_r(f"P{i}", 100 - i) for i in range(10)]  # 100 … 91
-    assert records.threshold(board) == 91
-    assert not records.qualifies(board, 91) and records.qualifies(board, 92)
+def test_add_score_replaces_only_if_better_and_drops_the_one_past_the_end():
+    n = records.MAX_RECORDS
+    board = [_r(f"P{i}", 100 - i) for i in range(n)]  # 100 … 51
+    assert records.threshold(board) == 101 - n
+    assert not records.qualifies(board, 101 - n) and records.qualifies(board, 102 - n)
     after = records.add_score(board, "Nouveau", 95, "2026-12-01 12:00")
-    assert len(after) == 10 and "P9" not in [r["pseudo"] for r in after]
+    assert len(after) == n and f"P{n - 1}" not in [r["pseudo"] for r in after]
     assert records.add_score(after, "P0", 50, "x") == after  # moins bien que son record : rien ne change
     assert records.add_score(after, "p0", 120, "x")[0] == _r("p0", 120, "x")
 
@@ -62,7 +69,7 @@ def test_random_skater_is_a_valid_pseudo():
 
 
 def test_validate_score_accepts_plausible_runs():
-    assert records.validate_score(40, 10_000) == (40, "")  # 10 s : 46 m possibles au plus (sans marge)
+    assert records.validate_score(40, 10_000) == (40, "")  # 10 s : 40 m possibles au plus (sans marge)
     assert records.validate_score(23, 10_000.0)[0] == 23
     assert records.validate_score(23.0, 10_000)[0] == 23
 
@@ -78,11 +85,142 @@ def test_validate_score_rejects(score, duration):
 
 
 def test_max_plausible_score_follows_speed_curve():
-    # 10 s : 200·10 + 6·10²/2 = 2300 px = 46 m, +10 % et +5 de marge
-    assert records.max_plausible_score(10_000) == int(46 * 1.1) + 5
-    # Au-delà du plafond de vitesse, croissance linéaire à 520 px/s
+    # 10 s : 180·10 + 4·10²/2 = 2000 px = 40 m, +10 % et +5 de marge
+    assert records.max_plausible_score(10_000) == int(40 * 1.1) + 5
+    # Au-delà du plafond de vitesse (65 s), croissance linéaire à 440 px/s
     a, b = records.max_plausible_score(120_000), records.max_plausible_score(130_000)
-    assert b - a == pytest.approx(520 * 10 / 50 * 1.1, abs=1)
+    assert b - a == pytest.approx(440 * 10 / 50 * 1.1, abs=1)
+
+
+# ----------------------------- Physique du jeu (constantes relues dans le JavaScript) -----------------------------
+_JS_SRC = (Path(records.__file__).resolve().parents[1] / "interface" / "jeu_piste.py").read_text(encoding="utf-8")
+
+
+def _js(name):
+    """Valeur d'une constante nommée de jeu_piste.py (`NAME = 12`, `NAME = 0.4` ou `NAME = 1 / 120`)."""
+    m = re.search(rf"\b{name} = ([0-9.]+(?: / [0-9.]+)?)", _JS_SRC)
+    assert m, f"constante {name} introuvable dans jeu_piste.py"
+    num, _, den = m.group(1).partition(" / ")
+    return float(num) / float(den or 1)
+
+
+_KINDS = [
+    {"cls": m[1], "w": int(m[2]), "h": int(m[3]), "from": int(m[4]), "land": "land: true" in m[5],
+     "hole": "hole: true" in m[5], "walk": "walk: true" in m[5],
+     "inset": int(re.search(r"inset: (\d+)", m[5])[1]) if "inset:" in m[5] else 0}
+    for m in re.finditer(r'\{ cls: "([\w-]+)", w: (\d+), h: (\d+), weight: \d+, from: (\d+)([^}]*)\}', _JS_SRC)
+]
+STEP, V0 = _js("STEP"), 4 * _js("JUMP_MIN") / _js("AIR_MIN")
+G = 2 * V0 / _js("AIR_MIN")
+
+
+def _jump(hold, base=0.0):
+    """Saut depuis `base`, appui tenu `hold` s : même intégration que step() en JS. Liste des (t, y) en l'air."""
+    y, vy, t, hold_t, cut, out = base, V0, 0.0, 0.0, False, []
+    while True:
+        on = (not cut and t < hold and vy > 0 and hold_t < _js("HOLD_MAX")
+              and y + vy * vy / (2 * G) < _js("JUMP_PEAK"))
+        if on:
+            hold_t += STEP
+        else:
+            cut = True
+        t += STEP
+        vy -= (G * _js("HOLD_GRAV") if on else G) * STEP
+        y = min(y + vy * STEP, _js("JUMP_PEAK"))
+        if vy <= 0 and y <= base:
+            return out
+        out.append((t, y))
+
+
+def _peak(traj):
+    return max(y for _, y in traj)
+
+
+def _air(traj):
+    return traj[-1][0] + STEP
+
+
+def _window(traj, height):
+    """Durée pendant laquelle les roues sont au-dessus de `height`."""
+    above = [t for t, y in traj if y >= height]
+    return above[-1] - above[0] + STEP if above else 0.0
+
+
+def test_js_constants_match_records():
+    # La validation du score suppose exactement la courbe de vitesse du jeu
+    for name in ("PX_PER_M", "SPEED_START", "SPEED_GAIN", "SPEED_MAX"):
+        assert _js(name) == getattr(records, name), name
+    assert {k["cls"] for k in _KINDS} >= {"ws-hdr-curb", "ws-game-walk", "ws-game-rail", "ws-game-cone", "ws-game-hole"}
+
+
+def test_jump_is_dosed_by_hold_and_stays_under_the_ceiling():
+    short, longest = _jump(0), _jump(5)
+    assert _peak(short) == pytest.approx(_js("JUMP_MIN"), abs=0.5)
+    assert _air(short) == pytest.approx(_js("AIR_MIN"), abs=0.02)
+    assert _js("JUMP_PEAK") - 0.5 <= _peak(longest) <= _js("JUMP_PEAK")
+    assert _air(longest) == pytest.approx(_js("AIR_TIME"), abs=0.02)  # AIR_TIME sert aux écarts entre motifs
+    peaks = [_peak(_jump(h)) for h in (0, 0.05, 0.1, 0.15, 0.2)]
+    assert peaks == sorted(peaks) and len(set(peaks)) == len(peaks)  # plus l'appui dure, plus le saut monte
+    assert _jump(_js("HOLD_MAX") + 0.3) == longest  # au-delà de HOLD_MAX, maintenir ne change plus rien
+    # Planche entière visible : haut de la planche ≈ 19 px au-dessus des roues, piste de 40 px
+    assert _js("JUMP_PEAK") + 19 <= _js("TRACK_HEIGHT")
+    # Depuis le plus haut dessus où l'on peut se poser, même un ollie court reste sous le plafond
+    top = max(k["h"] for k in _KINDS if k["land"])
+    assert top + _js("JUMP_MIN") <= _js("JUMP_PEAK")
+    assert _peak(_jump(5, base=top)) <= _js("JUMP_PEAK")
+
+
+def test_every_element_is_passable_at_every_speed():
+    short, longest = _jump(0), _jump(5)
+    span = _js("HIT_R") - _js("HIT_L")
+    wheelbase = 41 - 15  # WHEELS
+    assert "WHEELS = [15, 41]" in _JS_SRC
+    for k in _KINDS:
+        v_from = min(_js("SPEED_MAX"), _js("SPEED_START") + _js("SPEED_GAIN") * k["from"])
+        for v in (v_from, (v_from + _js("SPEED_MAX")) / 2, _js("SPEED_MAX")):
+            if k["hole"]:
+                # Trou : rester en l'air tant qu'une roue le survole ; l'ollie court suffit, avec 0,1 s de marge
+                assert _air(short) - (wheelbase + k["w"] - 2 * k["inset"]) / v >= 0.1, (k, v)
+            elif k["land"]:
+                # Trottoir, bloc, rail : l'ollie court passe l'arête, on se pose dessus
+                assert _peak(short) >= k["h"] - _js("HIT_TOL"), k
+            else:
+                # Plot : le saut maintenu le franchit avec au moins 0,12 s de marge de timing
+                need = (span + k["w"] - 2 * k["inset"]) / v
+                assert _window(longest, k["h"] - _js("HIT_TOL")) - need >= 0.12, (k, v)
+    # Trottoir : on y monte d'un ollie court (réception à LAND_TOL près)
+    walk = next(k for k in _KINDS if k["walk"])
+    assert walk["h"] <= _js("JUMP_MIN") - _js("LAND_TOL")
+
+
+def test_min_gap_covers_the_longest_jump_and_a_reaction():
+    # Écart minimal entre deux motifs (spawn) : v·(AIR_TIME + REACT) + 40 px
+    assert "const minGap = v * (AIR_TIME + REACT) + 40;" in _JS_SRC
+    assert _js("REACT") >= 0.25
+    longest = _air(_jump(5))
+    for v in range(int(_js("SPEED_START")), int(_js("SPEED_MAX")) + 1, 20):
+        assert v * (_js("AIR_TIME") + _js("REACT")) + 40 >= v * (longest + 0.25)
+
+
+def _honest_run(seconds, fps, seed):
+    """Partie honnête simulée comme frame() + step() en JS : pas fixe, images irrégulières, rattrapage ≤ 0,1 s."""
+    rng = random.Random(seed)
+    t = dist = acc = 0.0
+    while t < seconds:
+        frame = 1 / fps * rng.uniform(0.5, 1.5) if rng.random() > 0.01 else 0.3  # 1 % d'images très en retard
+        acc += min(frame, 0.1)
+        while acc >= STEP:
+            t += STEP
+            dist += min(records.SPEED_MAX, records.SPEED_START + records.SPEED_GAIN * t) * STEP
+            acc -= STEP
+    return math.floor(dist / records.PX_PER_M), round(t * 1000)
+
+
+@pytest.mark.parametrize("seconds", [1, 10, 30, 65, 120, 600, 1800])
+@pytest.mark.parametrize("fps", [60, 144])
+def test_honest_run_is_never_refused(seconds, fps):
+    score, duration_ms = _honest_run(seconds, fps, seed=seconds)
+    assert records.validate_score(score, duration_ms) == (score, "")
 
 
 # ----------------------------- Stockage : onglet « Records du jeu » -----------------------------

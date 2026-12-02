@@ -11,17 +11,17 @@ import unicodedata
 from datetime import datetime
 from typing import Any, Iterable, Mapping, Optional
 
-# On garde les 10 meilleurs scores, une seule ligne par pseudo
-MAX_RECORDS = 10
+# On garde les 50 meilleurs scores, une seule ligne par pseudo
+MAX_RECORDS = 50
 PSEUDO_MAX = 20
 SCORE_MAX = 99_999  # borne haute absolue (environ 30 min de course à vitesse maximale)
 DURATION_MAX_MS = 2 * 3600 * 1000  # au-delà, partie invraisemblable (onglet oublié, horloge faussée)
 
 # Physique du jeu : DOIT rester alignée sur les constantes JavaScript de interface/jeu_piste.py
 PX_PER_M = 50  # pixels parcourus pour 1 m de score
-SPEED_START = 200.0  # px/s au départ
-SPEED_GAIN = 6.0  # px/s gagnés chaque seconde
-SPEED_MAX = 520.0  # px/s, plafond
+SPEED_START = 180.0  # px/s au départ
+SPEED_GAIN = 4.0  # px/s gagnés chaque seconde
+SPEED_MAX = 440.0  # px/s, plafond (atteint après 65 s)
 PLAUSIBLE_MARGIN = 1.10  # 10 % de marge (arrondis, images sautées)
 
 # Caractères admis dans un pseudo en plus des lettres (accentuées comprises) et des chiffres
@@ -130,7 +130,7 @@ def qualifies(records: Iterable[Mapping], score: int) -> bool:
 
 
 def add_score(records: Iterable[Mapping], pseudo: str, score: int, date: str) -> list[dict]:
-    """Nouveau classement après ce score : le pseudo garde son meilleur score, seuls les 10 premiers restent."""
+    """Nouveau classement après ce score : le pseudo garde son meilleur score, seuls les MAX_RECORDS premiers restent."""
     return top([*normalize(records), {"pseudo": pseudo, "score": score, "date": date}])
 
 

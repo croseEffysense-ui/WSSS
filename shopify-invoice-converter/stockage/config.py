@@ -57,7 +57,7 @@ def load_scores() -> list[dict]:
 
 
 def save_scores(scores: list[dict]) -> None:
-    """Enregistre les records (déjà classés et limités au top 10 par stockage/records.py)."""
+    """Enregistre les records (déjà classés et limités au classement par stockage/records.py)."""
     save_json(DOC_SCORES, {"scores": [{k: str(r[k]) for k in ("pseudo", "score", "date")} for r in scores]})
 
 

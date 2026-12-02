@@ -101,7 +101,8 @@ def render_records() -> None:
     with st.container(border=True, key="ws-card-prefs-records"):
         st.markdown(f"#### 🏆 Records du mini-jeu · top {records.MAX_RECORDS}")
         st.caption("Clique sur la piste du bandeau (ou Tab puis Entrée) pour jouer ; espace, flèche haut ou clic "
-                   "pour sauter. Records partagés par toute l'équipe, une ligne par pseudo.")
+                   "pour sauter, maintenir pour sauter plus haut. L'orange se saute, le reste se roule. "
+                   "Records partagés par toute l'équipe, une ligne par pseudo.")
         try:
             board = load_scores()
         except (OSError, ValueError) as exc:
