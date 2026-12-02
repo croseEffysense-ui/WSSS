@@ -10,12 +10,14 @@ from converter.analysis import AUTO, METHOD_TEMPLATE, Analysis, analyze
 from converter.breakdown import TypeCount, type_breakdown
 from converter.formats import archive_version, supplier_versions, version_caption
 from converter.model_check import ModelCheck, check_model
-from converter.models import df_to_items, items_to_df
+from converter.line_alerts import (
+    ALERTS, STATUS, alerts_changed, apply_editor_edits, editor_frame, group_alerts, line_alerts, with_alerts,
+)
+from converter.models import EXTRACTION_ALERTS, df_to_items
 from converter.normalizer import merged_colors, normalize_item
 from converter.preview_edit import DISABLED_COLUMNS, SELECT_COLUMNS, dropdown_options, from_editable, to_editable
 from converter.quality import Check, reading_doubts
 from converter.shopify_builder import build_dataframe
-from converter.sizes import SIZE_SYSTEMS
 
 from stockage.config import load_json, save_json
 from stockage.sources import DOC_FORMATS, StorageError
@@ -26,14 +28,12 @@ from .debug import render_debug, render_supplier_section
 from .etat import S_FAMILIES, SUPPLIERS_TITLE, WIZARD, AppData, log, open_section, ss
 from .theme import mark_columns
 
-SIZES_FROM_FORMAT = "Selon le format fournisseur"
-SIZES_FR = "FR / EU (aucune conversion)"
-NO_CHART = "—"
 TYPE_GRID_COLUMNS = 5  # cartes par ligne dans la répartition par type (étape 2)
 TYPE_CHART_MIN = 3  # graphique de la répartition proposé à partir de ce nombre de types
 DOUBTS_SHOWN = 3  # raisons rappelées sous « Cette facture est mal lue ? »
 # bouton unique d'ouverture de l'assistant : aspect selon la lecture (échec total, lecture douteuse, lecture correcte)
 EDIT_UNREAD, EDIT_DOUBT, EDIT_OK = "unread", "doubt", "ok"
+ALERT_CELL = "background-color: rgba(255, 164, 33, 0.25)"  # cellules État / Alertes d'une ligne en alerte (étape 2)
 
 PREVIEW_COLUMNS = [
     "Title", "URL handle", "Vendor", "Type", "Tags", "SKU", "Barcode",
@@ -47,33 +47,6 @@ def _analyze(file_bytes: bytes, choice: str, profiles: dict[str, list[str]], tem
              versions: tuple[str, ...] = ()) -> Analysis:
     """Analyse complète du PDF (toutes méthodes + traces pour le mode debug), mise en cache par contenu."""
     return analyze(file_bytes, choice, profiles, templates, versions)
-
-
-def _size_settings(data: AppData, chosen, key: str) -> tuple[str, str]:
-    """(système des tailles du document, tableau par défaut) : d'après le modèle fournisseur, modifiables ici."""
-    template = data.templates.get(chosen.name, {}) if chosen.method == METHOD_TEMPLATE else {}
-    c_sys, c_chart = st.columns(2)
-    choice = c_sys.selectbox(
-        "Tailles du document",
-        [SIZES_FROM_FORMAT, SIZES_FR, *SIZE_SYSTEMS],
-        key=f"sizes-{key}",
-        help="Tailles US/UK converties en tailles françaises avec le tableau associé à la famille de produits "
-        "(Catalogue produits → 📏 Tableaux de tailles). Une taille écrite « US 9 » est toujours convertie ; S, M, L… jamais.",
-    )
-    system = {SIZES_FROM_FORMAT: template.get("size_system", ""), SIZES_FR: ""}.get(choice, choice)
-    options = [NO_CHART, *data.size_chart_names]
-    default = template.get("size_chart", "")
-    chart = c_chart.selectbox(
-        "Tableau de tailles si le type de produit n'en a pas",
-        options,
-        index=options.index(default) if default in options else 0,
-        key=f"chart-{key}",
-        disabled=not system,
-        help="Ex. « Chaussures » pour un fournisseur de chaussures dont les désignations ne disent pas « shoe ».",
-    )
-    if system:
-        st.caption(f"📏 Tailles **{system}** converties en tailles françaises à l'étape 3 (colonne Option1 value du CSV).")
-    return system, "" if chart == NO_CHART else chart
 
 
 # ----------------------------- Modèle choisi : versions et contrôle -----------------------------
@@ -230,6 +203,64 @@ def _render_type_breakdown(rows: list[TypeCount], units: int) -> None:
                          x="Type", y="Unités", horizontal=True, sort="-Unités")
 
 
+def _alert_cells(row) -> list[str]:
+    """Styler : fond orange sur les cellules État / Alertes d'une ligne en alerte."""
+    return [ALERT_CELL if row[STATUS] else ""] * len(row)
+
+
+def _render_lines_editor(lines, key: str) -> None:
+    """Étape 2 : tableau éditable des lignes lues. État et Alertes sont calculés (lecture seule) ; Streamlit 1.66 ne
+    colore (pandas Styler) que les colonnes en lecture seule, jamais la ligne entière."""
+    locked = [STATUS, ALERTS, EXTRACTION_ALERTS]
+    st.data_editor(
+        lines.style.apply(_alert_cells, axis=1, subset=[STATUS, ALERTS]),
+        num_rows="dynamic",
+        width="stretch",
+        hide_index=False,  # numéros de ligne affichés : repris dans le détail des alertes
+        key=key,
+        disabled=locked,
+        column_config=mark_columns({
+            STATUS: st.column_config.TextColumn(width="small", help="⚠️ = ligne à vérifier (détail dans Alertes)"),
+            "SKU": st.column_config.TextColumn(required=True),
+            "Description": st.column_config.TextColumn(width="large"),
+            "Qté": st.column_config.NumberColumn(min_value=0, step=1, format="%d"),
+            "PU HT (brut)": st.column_config.NumberColumn(format="%.2f €"),
+            "PU Net": st.column_config.NumberColumn(format="%.2f €"),
+            "Total": st.column_config.NumberColumn(format="%.2f €"),
+            "Prix public TTC": st.column_config.NumberColumn(format="%.2f €"),
+            "Taille": st.column_config.TextColumn(help="Taille telle qu'écrite sur la facture (convertie en FR à l'étape 3 si besoin)"),
+            "Couleur": st.column_config.TextColumn(help="Couleur lue dans la colonne Couleur du modèle : placée en fin de titre, "
+                                                        "prioritaire sur la couleur du nom. Vide = couleur cherchée dans la description."),
+            ALERTS: st.column_config.TextColumn(help="Extraction et normalisation (non modifiables) : corrigez la ligne, "
+                                                     "l'alerte disparaît"),
+            EXTRACTION_ALERTS: None,  # colonne cachée, relue par df_to_items
+        }, disabled=locked, columns=lines.columns),
+    )
+
+
+def _render_overview(lines: int, handles: int, units: int, declared: int | None, value: float, alerts: int) -> None:
+    """Étape 2 : vue d'ensemble (5 indicateurs) et rapprochement des unités, au-dessus du tableau."""
+    st.markdown("**Vue d'ensemble**")
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("Lignes lues", lines, border=True)
+    m2.metric("Produits Shopify", handles, border=True)
+    m3.metric(
+        "Unités", units,
+        delta=None if declared is None else ("= facture" if declared == units else f"facture : {declared}"),
+        delta_color="off" if declared in (None, units) else "inverse",
+        border=True,
+    )
+    m4.metric("Valeur d'achat", _euros(value), border=True)
+    m5.metric("Alertes", alerts, delta="à vérifier" if alerts else "aucune", delta_color="inverse" if alerts else "off",
+              border=True)
+    if declared is None:
+        st.caption(f"🔢 Total d'unités de la facture non trouvé dans le PDF : vérifiez à la main qu'il vaut {units}.")
+    elif declared == units:
+        st.success(f"🔢 Total d'unités rapproché : {units} lues = {declared} annoncées par la facture.")
+    else:
+        st.error(f"🔢 Écart de quantité : {units} unités lues, la facture en annonce {declared}. Vérifiez les lignes.")
+
+
 def render_convert(choice: str, data: AppData) -> None:
     templates, columns = data.templates, data.columns
     upload = st.file_uploader("Facture / BL fournisseur (PDF)", type=["pdf"], key="invoice")
@@ -293,72 +324,55 @@ def render_convert(choice: str, data: AppData) -> None:
         return
 
     chosen = analysis.chosen
+    template = templates.get(chosen.name, {}) if chosen.method == METHOD_TEMPLATE else {}
+    # tailles : uniquement d'après le modèle fournisseur (détection automatique : aucune conversion)
+    size_system, size_chart = template.get("size_system", ""), template.get("size_chart", "")
     st.subheader("Étape 2 · Vérifiez les lignes extraites")
     st.caption(
         f"Format utilisé : **{chosen.name}** ({chosen.describe()}) · Modifiez une cellule en double-cliquant, "
         "ajoutez une ligne avec ➕ en bas, supprimez en cochant la ligne puis 🗑️."
     )
-    items_df = items_to_df(analysis.items)
-    edited = st.data_editor(
-        items_df,
-        num_rows="dynamic",
-        width="stretch",
-        key=f"editor-{pdf.name}-{pdf.size}-{chosen.name}",
-        disabled=["Alertes"],
-        column_config=mark_columns({
-            "SKU": st.column_config.TextColumn(required=True),
-            "Description": st.column_config.TextColumn(width="large"),
-            "Qté": st.column_config.NumberColumn(min_value=0, step=1, format="%d"),
-            "PU HT (brut)": st.column_config.NumberColumn(format="%.2f €"),
-            "PU Net": st.column_config.NumberColumn(format="%.2f €"),
-            "Total": st.column_config.NumberColumn(format="%.2f €"),
-            "Prix public TTC": st.column_config.NumberColumn(format="%.2f €"),
-            "Taille": st.column_config.TextColumn(help="Taille telle qu'écrite sur la facture (convertie en FR à l'étape 3 si besoin)"),
-            "Couleur": st.column_config.TextColumn(help="Couleur lue dans la colonne Couleur du modèle : placée en fin de titre, "
-                                                        "prioritaire sur la couleur du nom. Vide = couleur cherchée dans la description."),
-            "Alertes": st.column_config.TextColumn(help="Détectées à l'extraction (non modifiables)"),
-        }, disabled=["Alertes"], columns=items_df.columns),
-    )
+    if size_system:
+        st.caption(f"📏 Tailles **{size_system}** converties en tailles françaises (réglage du modèle"
+                   + (f", tableau par défaut « {size_chart} »" if size_chart else "") + ").")
 
-    size_system, size_chart = _size_settings(data, chosen, f"{pdf.name}-{pdf.size}")
-    template = templates.get(chosen.name, {}) if chosen.method == METHOD_TEMPLATE else {}
+    # Tableau de référence gardé en session ; les modifications en attente de l'éditeur y sont appliquées à chaque run,
+    # ce qui permet de tout calculer AVANT d'afficher la vue d'ensemble et le tableau
+    editor_key = f"editor-{pdf.name}-{pdf.size}-{chosen.name}"
+    store = ss.get(f"{editor_key}-lines")
+    if store is None:
+        store = ss[f"{editor_key}-lines"] = {"df": editor_frame(analysis.items), "version": 0}
+    current = apply_editor_edits(store["df"], ss.get(f"{editor_key}-v{store['version']}"))
+    error = ""
     try:
         products = [
             normalize_item(i, data.rules, data.type_mapping, data.collections, ss.opt_coef, ss.opt_tva, size_system,
                            size_chart, data.size_charts, fallback_price=ss.opt_fallback_price,
                            default_vendor=template.get("default_vendor", ""), default_type=template.get("default_type", ""))
-            for i in df_to_items(edited)
+            for i in df_to_items(current)
         ]
+        # totaux AVANT build_dataframe : consolidate() ajoute les quantités des lignes identiques au premier produit
+        units, value = sum(p.qty for p in products), sum((p.cost or 0) * p.qty for p in products)
+        breakdown = type_breakdown(products, data.rules.get("product_types", []))
         df = build_dataframe(products, columns)
+        alerts = line_alerts(current, [p.warnings for p in products])  # après build : « lignes identiques » comprises
     except (KeyError, ValueError) as exc:
-        st.error(f"Impossible de générer le CSV : {exc}")
+        error = f"Impossible de générer le CSV : {exc}"
+    if not error and alerts_changed(current, alerts):
+        # alertes apparues ou disparues : le tableau courant (saisies comprises) devient la référence et l'éditeur
+        # repart de zéro sous une nouvelle clé ; sinon il garde ses modifications en attente (pas de rechargement)
+        store["df"], store["version"] = with_alerts(current, alerts), store["version"] + 1
+
+    if not error and not df.empty:
+        _render_overview(len(products), df["URL handle"].nunique(), units, analysis.declared_units, value,
+                         sum(len(a) for a in alerts))
+    _render_lines_editor(store["df"], f"{editor_key}-v{store['version']}")
+    if error:
+        st.error(error)
         return
     if df.empty:
         st.warning("Le tableau est vide : ajoutez au moins une ligne.")
         return
-
-    issues = [{"SKU": p.sku, "Alerte": w} for p in products for w in p.warnings]
-    units, declared = sum(p.qty for p in products), analysis.declared_units
-    st.markdown("**Vue d'ensemble**")
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Lignes lues", len(products), border=True)
-    m2.metric("Produits Shopify", df["URL handle"].nunique(), border=True)
-    m3.metric(
-        "Unités", units,
-        delta=None if declared is None else ("= facture" if declared == units else f"facture : {declared}"),
-        delta_color="off" if declared in (None, units) else "inverse",
-        border=True,
-    )
-    m4.metric("Valeur d'achat", _euros(sum((p.cost or 0) * p.qty for p in products)), border=True)
-    m5.metric("Alertes", len(issues), delta="à vérifier" if issues else "aucune", delta_color="inverse" if issues else "off",
-              border=True)
-
-    if declared is None:
-        st.caption(f"🔢 Total d'unités de la facture non trouvé dans le PDF : vérifiez à la main qu'il vaut {units}.")
-    elif declared == units:
-        st.success(f"🔢 Total d'unités rapproché : {units} lues = {declared} annoncées par la facture.")
-    else:
-        st.error(f"🔢 Écart de quantité : {units} unités lues, la facture en annonce {declared}. Vérifiez les lignes.")
 
     merged = merged_colors(products)
     if merged:  # effet voulu des couleurs regroupées : signalé pour qu'il ne surprenne pas
@@ -366,17 +380,17 @@ def render_convert(choice: str, data: AppData) -> None:
                 + " · ".join(f"{', '.join(reads)} → **{color}**" for color, reads in merged.items())
                 + ". Réglage : Paramètres Shopify → Données métier → ✂️ Mots du titre → 🎨 Couleurs.")
 
-    _render_type_breakdown(type_breakdown(products, data.rules.get("product_types", [])), units)
+    _render_type_breakdown(breakdown, units)
 
-    if issues:
-        grouped: dict[str, list[str]] = {}
-        for i in issues:
-            grouped.setdefault(i["Alerte"], []).append(i["SKU"])
-        with st.expander(f"⚠️ {len(issues)} alerte(s) à vérifier ({len(grouped)} cause(s) différente(s))", expanded=True):
-            st.caption("Chaque cause est listée une seule fois, avec les produits concernés et ce qu'il faut faire.")
-            for msg, skus in grouped.items():
-                shown = ", ".join(dict.fromkeys(skus))
-                st.warning(f"{msg}\n\n**Produits concernés ({len(skus)})** : {shown}")
+    grouped = group_alerts(current, alerts)
+    if grouped:
+        total = sum(len(a) for a in alerts)
+        with st.expander(f"⚠️ {total} alerte(s) à vérifier ({len(grouped)} cause(s) différente(s))", expanded=True):
+            st.caption("Chaque cause est listée une seule fois, avec les lignes du tableau (numéro à gauche), "
+                       "les produits concernés et ce qu'il faut faire.")
+            for msg, (lines, skus) in grouped.items():
+                st.warning(f"{msg}\n\n**Lignes concernées ({len(lines)})** : {', '.join(map(str, lines))}"
+                           f" · **SKU** : {', '.join(skus)}")
 
     st.subheader("Étape 3 · Téléchargez le CSV")
     show_all = st.toggle(f"Afficher les {len(columns)} colonnes du template", value=False)

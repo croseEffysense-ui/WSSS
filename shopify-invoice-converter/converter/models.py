@@ -36,6 +36,9 @@ EDITOR_COLUMNS = {
     "public_price": "Prix public TTC",
     "barcode": "Barcode",
 }
+# Alertes d'extraction seules (colonne cachée de l'étape 2) : la colonne « Alertes » y affiche aussi celles de la
+# normalisation, qui ne doivent pas être relues comme des alertes de la ligne (elles ne disparaîtraient jamais)
+EXTRACTION_ALERTS = "Alertes d'extraction"
 
 
 def items_to_df(items: list[LineItem]) -> pd.DataFrame:
@@ -56,11 +59,17 @@ def _clean(value, cast=None, default=None):
     return cast(value) if cast else value
 
 
+def row_sku(row) -> str:
+    """SKU d'une ligne du tableau (vide = ligne ignorée par `df_to_items`)."""
+    return str(_clean(row.get("SKU"), str, "")).strip()
+
+
 def df_to_items(df: pd.DataFrame) -> list[LineItem]:
-    """Reconstruit des LineItem depuis le DataFrame édité par l'utilisateur."""
+    """Reconstruit des LineItem depuis le DataFrame édité par l'utilisateur (lignes sans SKU ignorées)."""
+    alerts = EXTRACTION_ALERTS if EXTRACTION_ALERTS in df.columns else "Alertes"
     items: list[LineItem] = []
     for _, r in df.iterrows():
-        sku = str(_clean(r.get("SKU"), str, "")).strip()
+        sku = row_sku(r)
         if not sku:
             continue
         items.append(
@@ -75,7 +84,7 @@ def df_to_items(df: pd.DataFrame) -> list[LineItem]:
                 barcode=str(_clean(r.get("Barcode"), str, "")).strip(),
                 size=str(_clean(r.get("Taille"), str, "")).strip(),
                 color=str(_clean(r.get("Couleur"), str, "")).strip(),
-                warnings=[w for w in str(_clean(r.get("Alertes"), str, "")).split(" | ") if w],
+                warnings=[w for w in str(_clean(r.get(alerts), str, "")).split(" | ") if w],
             )
         )
     return items
