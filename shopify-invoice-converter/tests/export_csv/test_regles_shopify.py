@@ -46,7 +46,9 @@ def test_titles_follow_brand_type_name_color_format():
 
 
 def test_board_width_variant_rounding():
-    assert [deck_width(w) for w in ("8.0", "8.06", "8.25", "8.375", "8.5", "8,125")] == ["8", "8", "8.25", "8.375", "8.5", "8.125"]
+    # 1/8 imprimé arrondi (8.13) ramené au 1/8 ; largeur réelle (8.06, 8.79) gardée : voir DECK_WIDTH_SNAP
+    assert [deck_width(w) for w in ("8.0", "8.06", "8.13", "8.25", "8.375", "8.5", "8,125", "8.79")] == [
+        "8", "8.06", "8.125", "8.25", "8.375", "8.5", "8.125", "8.79"]
     p = norm("Santa Cruz Deck Opus Color 7-Ply Birch 8.125 X 31.7")
     assert (p.option1_name, p.option1_value, p.weight_g) == ("Largeur", "8.125", 1000)
 

@@ -3,16 +3,17 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 from .models import LineItem
-from .sizes import Charts, convert_size
+from .sizes import Charts, board_dimension, board_width_ok, convert_size
 
 # Paramètres fixes issus des règles métier
 TAG_NEW = "nouveautés"
 WEIGHT_NORMAL_G = 500  # 0.5 kg
 WEIGHT_DECK_G = 1000  # 1 kg
+DECK_WIDTH_SNAP = 0.02  # écart max (pouce) pour ramener une largeur au 1/8 : 8.13 -> 8.125 ; au-delà gardée (8.79)
 
 SIZE_SINGLE_RE = re.compile(r"^(\d)?(XXS|XS|XXL|XL|S|M|L)$", re.I)  # 2M, 3L, 4XL -> M, L, XL
 SIZE_COMPOUND_RE = re.compile(r"^(JR/XS|XS/S|S/M|M/L|L/XL|XL/XXL)$", re.I)  # conservés tels quels
@@ -72,9 +73,11 @@ def normalize_size(token: str) -> Optional[str]:
 
 
 def deck_width(raw: str) -> str:
-    """Largeur de board au 1/8 de pouce le plus proche : 8.0 -> 8, 8.06 -> 8, 8.25, 8.375, 8.5 inchangés."""
-    value = round(float(raw.replace(",", ".")) * 8) / 8
-    return f"{value:g}"
+    """Largeur de board au 1/8 de pouce le plus proche si l'écart est d'au plus DECK_WIDTH_SNAP (8.13 -> 8.125, 8.0 -> 8,
+    largeur imprimée arrondie) ; sinon la largeur lue est gardée (cruiser 8.79, 8.06) : jamais faussée."""
+    value = float(raw.replace(",", "."))
+    eighth = round(value * 8) / 8
+    return f"{eighth if abs(value - eighth) <= DECK_WIDTH_SNAP + 1e-9 else value:g}"
 
 
 def _phrase_re(phrase: str) -> re.Pattern:
@@ -275,6 +278,26 @@ def product_tags(type_key: str, brand: str, collections: dict, color_tag: str = 
     return tags, warnings
 
 
+def _line_rule(description: str, rules: dict, default_type: str = "") -> Optional[dict]:
+    """Famille de la ligne, reconnue comme dans normalize_item (mots ignorés, puis marque retirée, puis type)."""
+    remaining = detect_brand(remove_words(description, rules.get("title_ignore", [])), rules.get("brands", []))[1]
+    rule = detect_type(remaining, rules["product_types"])[0]
+    if rule is None and default_type:
+        rule = next((r for r in rules["product_types"] if r["type_key"] == default_type), None)
+    return rule
+
+
+def board_widths(items: list[LineItem], rules: dict, default_type: str = "") -> list[LineItem]:
+    """Étape 2 : colonne Taille préremplie avec la largeur de la dimension « 8.125 X 31.7 » (telle qu'écrite), pour les
+    familles de variante « deck » seulement ; les autres familles ne sont pas touchées. Lignes copiées, `items` intact."""
+    out = []
+    for item in items:
+        rule = None if _clean(item.size) else _line_rule(item.description, rules, default_type)
+        width = board_dimension(item.description)[0] if rule and rule["kind"] == "deck" else ""
+        out.append(replace(item, size=width) if width else item)
+    return out
+
+
 def normalize_item(
     item: LineItem,
     rules: dict,
@@ -328,14 +351,27 @@ def normalize_item(
     tail_parts: list[str] = []
 
     if kind == "deck":
-        width = _pop_token(tokens, lambda t: bool(DECK_WIDTH_RE.match(t)))
+        # « 8.125 X 31.7 », « 31.7 x 8.125 » : dimension retirée du titre ; la largeur devient la variante, la longueur est ignorée
+        width, _, rest, ambiguous = board_dimension(" ".join(tokens))
+        tokens = rest.split()
+        if not width and not ambiguous:  # largeur seule : « Deck Logo 8.25 »
+            width = _pop_token(tokens, lambda t: bool(DECK_WIDTH_RE.match(t)))
         # « 8.125 X 31.7 » : la longueur suit la largeur ; seule la largeur est gardée (en variante et en fin de titre)
         tokens = _clean(re.sub(r"(?<![A-Za-z0-9])[xX]\s*\d{2}(?:[.,]\d+)?(?:\"|in)?(?![A-Za-z0-9])", " ", " ".join(tokens))).split()
+        if board_width_ok(item.size):  # colonne Taille de l'étape 2 (préremplie ou corrigée) : prioritaire
+            width = item.size
+        elif _clean(item.size):
+            warnings.append(f"Taille « {_clean(item.size)} » ignorée : ce n'est pas une largeur de planche en pouces (ex. 8.25). "
+                            "Corrigez-la dans la colonne Taille à l'étape 2.")
         if width:
-            w = deck_width(DECK_WIDTH_RE.match(width).group(1))
+            w = deck_width(re.match(r"[\d.,]+", width).group(0))
             opt.update(n1="Largeur", v1=w)  # la largeur est une variante : plus dans le titre
+        elif ambiguous:  # plusieurs dimensions : rien n'est choisi
+            warnings.append(ambiguous)
         else:
-            warnings.append("Largeur de planche non trouvée dans la désignation (ex. 8.25) : complétez l'option Largeur à l'étape 3.")
+            warnings.append("Largeur de planche non trouvée : la désignation ne contient ni dimension (ex. 8.25 x 32) ni largeur "
+                            "(ex. 8.25). Saisissez la largeur en pouces dans la colonne Taille à l'étape 2 (ex. 8.25) : elle "
+                            "devient l'option Largeur du CSV. Rien n'est deviné.")
         color, rest, color_read = _title_color(item, " ".join(tokens), rules, warnings)
         if color:
             tokens = rest.split()

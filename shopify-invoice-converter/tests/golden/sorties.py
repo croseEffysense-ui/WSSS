@@ -24,7 +24,7 @@ from converter.formats import formats_from_doc, supplier_versions
 from converter.logos import logo_thumbnail, model_cards, resolve_logo
 from converter.model_check import check_model
 from converter.models import df_to_items, items_to_df
-from converter.normalizer import normalize_item
+from converter.normalizer import board_widths, normalize_item
 from converter.preview_edit import dropdown_options, from_editable, to_editable
 from converter.quality import quality_report
 from converter.shopify_builder import build_dataframe
@@ -129,7 +129,7 @@ def _csv(cfg: Config, a, fallback_price: bool) -> tuple[str, dict]:
         normalize_item(i, cfg.rules, cfg.mapping, cfg.collections, COEF, TVA, system, chart, cfg.size_charts,
                        fallback_price=fallback_price, default_vendor=template.get("default_vendor", ""),
                        default_type=template.get("default_type", ""))
-        for i in df_to_items(items_to_df(a.items))
+        for i in df_to_items(items_to_df(board_widths(a.items, cfg.rules, template.get("default_type", ""))))
     ]
     df = build_dataframe(products, cfg.columns)
     etape2 = {

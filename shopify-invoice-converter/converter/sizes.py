@@ -155,6 +155,49 @@ def preview_sizes(descriptions: list[str], pattern: str, system: str, chart: str
     return rows
 
 
+# ----------------------------- Dimension de planche -----------------------------
+# « 8.125 X 31.7 », « 8.79x29.05 », « 8.25" x 32" », « 31.7 × 8,125 » : largeur et longueur en pouces. Reconnue seulement
+# si un nombre est une largeur plausible et l'autre une longueur plausible (« 32x34 » d'un jean, « 2 X 10 » : ignorés).
+BOARD_WIDTH_RANGE = (5.0, 12.0)  # pouces : mini-cruiser … longboard
+BOARD_LENGTH_RANGE = (20.0, 50.0)
+_DIM_NUM = r"\d{1,2}(?:[.,]\d{1,3})?"
+_INCH = r"(?:\"|''|”|″|in)?"
+BOARD_DIMENSION_RE = re.compile(
+    rf"(?<![A-Za-z0-9.,])({_DIM_NUM})\s*{_INCH}\s*[xX×]\s*({_DIM_NUM})\s*{_INCH}(?![A-Za-z0-9.,])")
+
+
+def _in_range(value: str, bounds: tuple[float, float]) -> bool:
+    return bounds[0] <= float(value.replace(",", ".")) <= bounds[1]
+
+
+def board_dimension(text: str) -> tuple[str, str, str, Optional[str]]:
+    """(largeur, longueur, texte sans la dimension, problème) ; largeur et longueur telles qu'écrites (« , » -> « . »).
+
+    Une seule dimension : retirée du texte. Aucune : (« », « », texte inchangé, None). Plusieurs : rien n'est choisi,
+    texte inchangé et problème « dimension ambiguë »."""
+    found = []
+    for m in BOARD_DIMENSION_RE.finditer(text or ""):
+        a, b = m.group(1), m.group(2)
+        if _in_range(a, BOARD_WIDTH_RANGE) and _in_range(b, BOARD_LENGTH_RANGE):
+            found.append((a, b, m))
+        elif _in_range(b, BOARD_WIDTH_RANGE) and _in_range(a, BOARD_LENGTH_RANGE):  # ordre inversé : « 31.7 X 8.125 »
+            found.append((b, a, m))
+    if not found:
+        return "", "", text, None
+    if len(found) > 1:
+        return "", "", text, (f"Dimension de planche ambiguë : {len(found)} dimensions dans la désignation "
+                              f"({', '.join(m.group(0).strip() for *_, m in found)}) : saisissez la largeur dans la colonne Taille à l'étape 2.")
+    width, length, m = found[0]
+    rest = re.sub(r"\s{2,}", " ", text[: m.start()] + " " + text[m.end():]).strip()
+    return width.replace(",", "."), length.replace(",", "."), rest, None
+
+
+def board_width_ok(value: str) -> bool:
+    """Largeur saisie ou lue plausible (« 8.25 », « 8,79 », « 8.25" ») ?"""
+    m = re.match(rf"^({_DIM_NUM})\s*{_INCH}$", str(value or "").strip())
+    return bool(m) and _in_range(m.group(1), BOARD_WIDTH_RANGE)
+
+
 def validate_charts(rows: list[dict]) -> list[str]:
     """Erreurs du tableau de correspondances (liste vide = valide)."""
     errors: list[str] = []

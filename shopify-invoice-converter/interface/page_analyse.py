@@ -14,7 +14,7 @@ from converter.line_alerts import (
     ALERTS, STATUS, alerts_changed, apply_editor_edits, editor_frame, group_alerts, line_alerts, with_alerts,
 )
 from converter.models import EXTRACTION_ALERTS, df_to_items
-from converter.normalizer import merged_colors, normalize_item
+from converter.normalizer import board_widths, merged_colors, normalize_item
 from converter.preview_edit import DISABLED_COLUMNS, SELECT_COLUMNS, dropdown_options, from_editable, to_editable
 from converter.quality import Check, reading_doubts
 from converter.shopify_builder import build_dataframe
@@ -228,7 +228,8 @@ def _render_lines_editor(lines, key: str) -> None:
             "PU Net": st.column_config.NumberColumn(format="%.2f €"),
             "Total": st.column_config.NumberColumn(format="%.2f €"),
             "Prix public TTC": st.column_config.NumberColumn(format="%.2f €"),
-            "Taille": st.column_config.TextColumn(help="Taille telle qu'écrite sur la facture (convertie en FR à l'étape 3 si besoin)"),
+            "Taille": st.column_config.TextColumn(help="Taille telle qu'écrite sur la facture (convertie en FR à l'étape 3 si besoin). "
+                                                      "Planche : largeur en pouces (ex. 8.25), lue dans « 8.25 x 32 » ; modifiable"),
             "Couleur": st.column_config.TextColumn(help="Couleur lue dans la colonne Couleur du modèle : placée en fin de titre, "
                                                         "prioritaire sur la couleur du nom. Vide = couleur cherchée dans la description."),
             ALERTS: st.column_config.TextColumn(help="Extraction et normalisation (non modifiables) : corrigez la ligne, "
@@ -341,7 +342,9 @@ def render_convert(choice: str, data: AppData) -> None:
     editor_key = f"editor-{pdf.name}-{pdf.size}-{chosen.name}"
     store = ss.get(f"{editor_key}-lines")
     if store is None:
-        store = ss[f"{editor_key}-lines"] = {"df": editor_frame(analysis.items), "version": 0}
+        # planches : colonne Taille préremplie avec la largeur lue (« 8.125 X 31.7 » -> 8.125), modifiable
+        lines = board_widths(analysis.items, data.rules, template.get("default_type", ""))
+        store = ss[f"{editor_key}-lines"] = {"df": editor_frame(lines), "version": 0}
     current = apply_editor_edits(store["df"], ss.get(f"{editor_key}-v{store['version']}"))
     error = ""
     try:

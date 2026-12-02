@@ -53,6 +53,17 @@
   "product_types": [
     {
       "keywords": [
+        "complete skateboard",
+        "skateboard complet",
+        "complete",
+        "+cruiser"
+      ],
+      "type_key": "complete",
+      "kind": "deck",
+      "label": "Complete"
+    },
+    {
+      "keywords": [
         "deck",
         "board",
         "planche"
