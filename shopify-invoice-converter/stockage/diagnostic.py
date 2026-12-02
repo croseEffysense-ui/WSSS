@@ -458,7 +458,8 @@ def run_diagnostics(
         scores = store.load(DOC_SCORES).get("scores", [])  # onglet « Records du jeu » : records du mini-jeu (vide accepté)
         fmt = getattr(store, "format", None)
         return "warn" if fmt == FORMAT_OLD else "ok", (
-            f"Chargement complet réussi (format {fmt or 'local'}) : {len(rules['brands'])} marque(s), {len(rules['colors'])} couleur(s), "
+            f"Chargement complet réussi (format {fmt or 'local'}) : {len(rules['brands'])} marque(s), {len(rules['colors'])} couleur(s) "
+            f"(+ {sum(len(v) for v in (rules.get('color_variants') or {}).values())} autre(s) écriture(s)), "
             f"{len(rules['product_types'])} type(s), {len(mapping)} mapping(s), {len(coll['allowed'])} collection(s), "
             f"{len(scores)} record(s) du mini-jeu."
         ), ""

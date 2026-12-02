@@ -261,5 +261,6 @@ def test_analyze_auto_table_without_any_saved_format(fake_pdf):
 
 def test_analyze_explicit_choice_errors(fake_pdf):
     a = fake_pdf.analyze(b"%PDF", "Bon de commande (Qté, PU)", {"Bon de commande (Qté, PU)": ["qty", "unit_price_net"]}, {})
-    assert "Aucun article détecté avec ce format" in a.error and a.table_trace is not None  # le debug garde la trace auto
+    assert "Aucun article lu avec ce modèle" in a.error and a.table_trace is not None  # le debug garde la trace auto
+    assert a.chosen is not None and not a.chosen.items  # repère de l'écran d'analyse : proposer une nouvelle version
     assert "n'existe plus" in fake_pdf.analyze(b"%PDF", "Inconnu", {}, {}).error

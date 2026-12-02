@@ -179,6 +179,6 @@ def test_try_designation_uses_the_same_rules_as_invoices():
     rules = {**RULES, "brands": ["Santa Cruz"], "colors": ["Black"]}
     r = try_designation("Santa Cruz Screaming Hand Tee Black M", rules, MAPPING, COLL)
     assert (r.family, r.vendor, r.title, r.variant) == ("T-Shirt", "Santa Cruz", "Santa Cruz - T-Shirt - Screaming Hand - Black", "Taille = M")
-    assert r.shopify_type == "T-Shirt" and r.tags == "nouveautés, Textile, Santa Cruz"
+    assert r.shopify_type == "T-Shirt" and r.tags == "nouveautés, Textile, Santa Cruz, Black"
     assert not any(w.startswith("Prix") for w in r.warnings)
     assert try_designation("Chose inconnue", rules, MAPPING, COLL).family == ""

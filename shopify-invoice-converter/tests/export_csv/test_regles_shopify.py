@@ -69,7 +69,7 @@ def test_price_never_invented_and_status_active():
 
 def test_tags_type_and_brand_collections_comma_names_skipped():
     p = norm("Santa Cruz T-Shirt Screaming Hand Black M")
-    assert p.tags == "nouveautés, T-Shirts, Santa Cruz" and p.product_type == "T-Shirt"
+    assert p.tags == "nouveautés, T-Shirts, Santa Cruz, Black" and p.product_type == "T-Shirt"
     assert any("virgule" in w for w in p.warnings)
 
 

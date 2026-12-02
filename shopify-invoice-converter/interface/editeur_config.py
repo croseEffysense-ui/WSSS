@@ -13,6 +13,7 @@ import pandas as pd
 import streamlit as st
 
 from converter.breakdown import type_icon
+from converter.normalizer import color_reads, color_tag
 from converter.formats import FIELD_LABELS, TABLE_FIELDS, entry_version, is_archived, keep_hidden_fields, profiles_from_doc
 from converter.sizes import DOC_SIZES, SIZE_SYSTEMS, chart_names, validate_charts
 
@@ -20,13 +21,15 @@ from stockage.config import get_store, load_json, save_json
 from stockage.fiches_config import (
     ERROR, KIND_CHOICES, SCREEN_BRANDS, SCREEN_COLLECTIONS, SCREEN_FAMILIES, SCREEN_SIZES, SCREEN_WORDS, BrandRow,
     Family, Problem, apply_collection_list, brand_problems, brands_from_docs, chart_usage, collection_usage,
+    TAG_AS_COLOR, color_example, color_hints, color_labels, color_problems, color_rows_from_rules, color_status,
     docs_from_brands, docs_from_families, families_from_docs, family_problems, move_family, new_type_key,
-    parse_keywords, remove_family, rename_chart, templates_using_family, try_designation, upsert_family,
-    word_list_conflicts,
+    parse_keywords, remove_family, rename_chart, rules_from_color_rows, suggest_color_groups, templates_using_family,
+    try_designation, upsert_family, word_list_conflicts,
 )
-from stockage.sources import DOC_COLLECTIONS, DOC_FORMATS, DOC_MAPPING, DOC_RULES
+from stockage.sources import DEFAULT_COLOR_LABELS, DOC_COLLECTIONS, DOC_FORMATS, DOC_MAPPING, DOC_RULES
 from stockage.tables_config import (
-    FORMAT_COLUMNS, clean_list, sort_section, text_df, validate_formats, validate_size_charts, validate_templates,
+    FORMAT_COLUMNS, clean_list, sort_section, text_df, validate_color_rows, validate_formats, validate_size_charts,
+    validate_templates,
 )
 
 from .etat import CATALOG_SCREENS, S_SHEET, SETTINGS, SUPPLIERS_TITLE, catalog_section, open_section, ss
@@ -113,8 +116,11 @@ def _values(value) -> list[str]:
         return []
 
 
-def _list_editor(title: str, file: str, key: str, label: str, intro: str = "", column_title: str = "") -> None:
+def _list_editor(title: str, file: str, key: str, label: str, intro: str = "", column_title: str = "",
+                 default: tuple[str, ...] = ()) -> None:
+    """Éditeur d'une liste d'une colonne ; `default` = valeurs affichées tant que la liste n'est pas enregistrée."""
     data = load_json(file)
+    data = data if key in data or not default else {**data, key: list(default)}
     if intro:
         st.caption(intro)
     st.caption(f"{len(data.get(key, []))} élément(s). Ajoutez une ligne avec ➕ en bas du tableau, supprimez en cochant la ligne puis 🗑️.")
@@ -140,12 +146,16 @@ def _try_box(key: str, rules: dict, mapping: dict, collections: dict, intro: str
     if not text.strip():
         return
     r = try_designation(text, rules, mapping, collections)
+    # couleur : écriture lue -> couleur du titre et étiquette des Tags (vue 🎨 Couleurs)
+    color = (f"- **Couleur** : lue « {r.color_read} » → écrite « {r.color} » dans le titre"
+             f" · étiquette : {color_tag(r.color, rules) or 'aucune (désactivée)'}\n") if r.color else "- **Couleur** : aucune reconnue\n"
     st.markdown(
         f"- **Famille reconnue** : {r.family or '❌ aucune'}\n"
         f"- **Titre** : {r.title or '—'}\n"
         f"- **Marque (Vendor)** : {r.vendor or '—'}\n"
         f"- **Variante** : {r.variant or 'aucune'}\n"
-        f"- **Type Shopify** : {r.shopify_type or '—'}\n"
+        + color
+        + f"- **Type Shopify** : {r.shopify_type or '—'}\n"
         f"- **Tags** : {r.tags}"
     )
     for w in r.warnings:
@@ -468,18 +478,129 @@ def _sizes_tab() -> None:
 
 
 # ----------------------------- ✂️ Mots du titre -----------------------------
+COLORS_HELP_MD = """
+1. **L'application cherche une couleur** dans la désignation de la facture (ou dans la colonne Couleur du modèle) :
+   une écriture de la colonne **Couleur dans le titre** ou de la colonne **Aussi écrite sur les factures**.
+   Si plusieurs couleurs apparaissent, la plus à droite gagne. Les expressions de plusieurs mots sont acceptées
+   (« Heather Grey », « Black Dirty Wash »).
+2. **Elle l'écrit à la fin du titre, toujours de la même façon** : « Gray », « Gris » et « GRY » deviennent tous
+   « Grey ». ➜ Deux articles qui ne diffèrent que par cette écriture deviennent **un seul produit** (avec ses tailles).
+   Une couleur différente donne toujours un **autre produit**.
+3. **Elle ajoute l'étiquette aux Tags** du produit (ex. « Gris ») : elle sert aux collections automatiques et aux
+   filtres de la boutique. Choisissez-la dans la liste ; « (couleur du titre) » = la couleur du titre elle-même.
+
+**Exemple** : avec la ligne *Grey · Gray ; Gris · Gris*, la désignation « Santa Cruz Screaming Hand Tee **GRAY** M »
+donne le titre « Santa Cruz - T-Shirt - Screaming Hand - **Grey** » et les Tags « nouveautés, …, **Gris** ».
+"""
+
+
+def _colors_editor(rules: dict) -> None:
+    """🎨 Couleurs : une ligne par couleur du titre, ses autres écritures et son étiquette (Tags)."""
+    st.markdown("**🎨 Couleurs des produits** (fin du titre et étiquette des Tags)")
+    with st.expander("❓ Comment ça marche (3 étapes)"):
+        st.markdown(COLORS_HELP_MD)
+    rows = color_rows_from_rules(rules)
+    proposal = ss.get("colors_proposal")  # lignes proposées par ✨, pas encore enregistrées
+    shown = proposal or rows
+    labels, ignored = color_labels(rules), rules.get("title_ignore", [])
+    problems, hints = color_problems(shown, labels, ignored), color_hints(shown)
+
+    grouped = sum(1 for r in rows if r.variants)
+    todo = len({p.message for p in problems}) + len(hints)
+    st.caption(f"📊 **{len(rows)}** couleur(s) dans les titres · **{grouped}** avec d'autres écritures · "
+               f"**{sum(len(r.variants) for r in rows)}** autre(s) écriture(s) reconnue(s) · "
+               + (f"**{todo}** point(s) à vérifier" if todo else "rien à vérifier ✅"))
+    for word in word_list_conflicts(color_reads(rules), ignored):
+        st.warning(f"⚠️ « {word} » est dans les deux listes : il est supprimé avant d'être lu comme couleur.")
+    _show_problems([p for p in problems if "Mots supprimés" not in p.message])
+    if hints:
+        st.info("💡 Couleurs seules qui ressemblent à une autre ligne : "
+                + ", ".join(f"**{c}** (≈ {t})" for c, t in hints.items())
+                + ". Pour les écrire pareil, déplacez-les dans « Aussi écrite sur les factures », ou utilisez "
+                "✨ Proposition de regroupement ci-dessous.")
+    if proposal:
+        st.info("✨ **Proposition affichée dans le tableau : rien n'est encore enregistré.** Vérifiez, ajustez si besoin, "
+                "puis 💾 Enregistrer les couleurs. Pour revenir aux couleurs enregistrées : ✖️ Annuler la proposition.")
+
+    df = pd.DataFrame({
+        "state": [color_status(r, shown, problems) for r in shown],
+        "color": [r.color for r in shown],
+        "variants": [" ; ".join(r.variants) for r in shown],
+        "tag": [r.tag or TAG_AS_COLOR for r in shown],  # pas d'étiquette particulière : choix explicite (pas « None »)
+        "example": [color_example(r) for r in shown],
+    })
+    options = list(dict.fromkeys([TAG_AS_COLOR, *labels, *(r.tag for r in shown if r.tag)]))  # étiquette hors liste visible
+    disabled = ["state", "example"]
+    st.caption("Ajoutez une couleur avec ➕ en bas du tableau, supprimez en cochant la ligne puis 🗑️. "
+               "Plusieurs écritures : séparez-les par « ; ».")
+    edited = st.data_editor(
+        text_df(df), num_rows="dynamic", width="stretch", hide_index=True, disabled=disabled,
+        key=f"ed_colors_{_ver()}_{'proposal' if proposal else 'saved'}",
+        column_config=mark_columns({
+            "state": st.column_config.TextColumn("État", width="medium",
+                                                 help="✅ prête · 💡 ressemble à une autre ligne · ⚠️ à vérifier · ⛔ conflit à corriger"),
+            "color": st.column_config.TextColumn("Couleur dans le titre", width="medium",
+                                                 help="Écrite telle quelle à la fin du titre. Un mot ou une expression (« Heather Grey »)."),
+            "variants": st.column_config.TextColumn("Aussi écrite sur les factures", width="large",
+                                                    help="Autres écritures de CETTE couleur, séparées par « ; » (ex. Gray ; Gris ; GRY). "
+                                                    "Elles sont remplacées par la couleur du titre : même produit."),
+            "tag": st.column_config.SelectboxColumn("Étiquette boutique", options=options, width="medium",
+                                                    help="Ajoutée aux Tags du produit (collections, filtres de la boutique). "
+                                                    f"{TAG_AS_COLOR} = la couleur du titre elle-même. Liste modifiable : "
+                                                    "🏷️ Étiquettes proposées, plus bas."),
+            "example": st.column_config.TextColumn("Exemple obtenu", width="large",
+                                                   help="Fin du titre et étiquette ajoutée (d'après les couleurs enregistrées)."),
+        }, disabled=disabled, columns=df.columns),
+    )
+    st.caption("ℹ️ Regrouper des couleurs change le titre, donc l'adresse (handle) du produit : un article déjà importé "
+               "dans Shopify sous l'ancienne écriture (ex. « …-noir ») sera créé comme un nouveau produit.")
+    c_save, c_sort, c_cancel = st.columns(3)
+    if c_save.button("💾 Enregistrer les couleurs", key="save_colors", type="primary", width="stretch"):
+        new_rows, errors = validate_color_rows(edited, labels, ignored)
+        if errors:
+            _show_errors(errors)
+        elif _save(DOC_RULES, rules_from_color_rows(new_rows, rules), rules):
+            ss.pop("colors_proposal", None)
+            _bump()
+            st.rerun(scope="fragment")
+    with c_sort:
+        _sort_button(DOC_RULES, rules, "colors", help="Trie les couleurs (leurs écritures et étiquettes suivent).")
+    if proposal and c_cancel.button("✖️ Annuler la proposition", key="cancel_colors_proposal", width="stretch"):
+        ss.pop("colors_proposal", None)
+        st.rerun(scope="fragment")
+
+    with st.expander("✨ Proposition de regroupement (rien n'est enregistré sans votre accord)"):
+        proposed, changes = suggest_color_groups(rows)
+        if not changes:
+            st.caption("Rien à proposer : aucune couleur évidente à regrouper, toutes ont une étiquette.")
+        else:
+            st.caption("Synonymes évidents (anglais / français, abréviations) et étiquettes françaises pour les couleurs "
+                       "qui n'en ont pas. « Mettre dans le tableau » remplit le tableau ci-dessus : vous vérifiez, ajustez, "
+                       "puis vous enregistrez. Les couleurs inconnues de l'application ne bougent pas.")
+            st.markdown("\n".join(f"- {c}" for c in changes))
+            if st.button("✨ Mettre dans le tableau", key="colors_proposal_btn"):
+                ss["colors_proposal"] = proposed
+                st.rerun(scope="fragment")
+
+    with st.expander("🧪 Essayer une désignation (couleur, titre et étiquette obtenus)"):
+        tried = rules_from_color_rows(proposal, rules) if proposal else rules
+        _try_box("try_colors", tried, load_json(DOC_MAPPING), load_json(DOC_COLLECTIONS),
+                 "Avec les couleurs enregistrées" + (" (ou la proposition ✨ affichée)" if proposal else "")
+                 + " : modifications du tableau non enregistrées non comprises.")
+
+
 def _words_tab() -> None:
     rules = load_json(DOC_RULES)
-    for word in word_list_conflicts(rules.get("colors", []), rules.get("title_ignore", [])):
-        st.warning(f"⚠️ « {word} » est dans les deux listes : il est supprimé avant d'être lu comme couleur.")
-    c_colors, c_ignore = st.columns(2, gap="large")
-    with c_colors:
-        st.markdown("**🎨 Couleurs** (placées en fin de titre)")
+    _colors_editor(rules)
+    st.divider()
+    c_labels, c_ignore = st.columns(2, gap="large")
+    with c_labels:
+        st.markdown("**🏷️ Étiquettes proposées** (colonne Étiquette boutique des couleurs)")
         _list_editor(
-            "Couleurs", DOC_RULES, "colors", "Couleur",
-            intro="Couleur trouvée dans la désignation → **fin du titre** (« … - Black »). Expressions de plusieurs mots "
-            "acceptées (« Black Dirty Wash ») : la plus à droite gagne. Une autre couleur = un **autre produit**.",
-            column_title="Couleur (un mot ou une expression)",
+            "Étiquettes", DOC_RULES, "color_labels", "Étiquette",
+            intro="Noms **français grand public** proposés dans la liste déroulante « Étiquette boutique » : ils "
+            "apparaissent dans les Tags, les collections et les filtres de la boutique. Pas de virgule.",
+            column_title="Étiquette (ex. Bleu marine)", default=tuple(DEFAULT_COLOR_LABELS),
         )
     with c_ignore:
         st.markdown("**✂️ Mots supprimés** des désignations")

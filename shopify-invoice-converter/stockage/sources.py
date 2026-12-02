@@ -46,6 +46,11 @@ DEFAULT_OWN_IDENTIFIERS = ["FR71419568217", "wallstreetskateshop.com"]
 
 VALID_KINDS = ["deck", "wheel", "apparel", "cap", "other"]
 
+# Étiquettes couleur proposées (Tags du CSV, filtres de la boutique) : noms français grand public. Valeur par défaut
+# tant que la ligne « Étiquettes couleur » de l'onglet Réglages n'existe pas ; modifiable dans la vue Couleurs.
+DEFAULT_COLOR_LABELS = ["Noir", "Blanc", "Gris", "Rouge", "Bleu", "Bleu marine", "Vert", "Kaki", "Jaune", "Orange",
+                        "Marron", "Beige", "Crème", "Écru", "Rose", "Violet", "Multicolore"]
+
 # Listes dans une cellule (collections, mots reconnus, réglages) : point-virgule. Pas la virgule : elle apparaît dans
 # des noms de collections (« Protection de Skate (Genou, Poigné, etc) ») et dans les tailles (« 3,5 »).
 LIST_SEP = " ; "
@@ -71,7 +76,7 @@ SHEET_COLUMNS: dict[str, dict[str, str]] = {
               "size_chart": "Tableau de tailles", "product_type": "Type Shopify", "collections": "Collections"},
     T_BRANDS: {"brand": "Marque", "collections": "Collections", "detected": "Cherchée dans les factures"},
     T_COLLECTIONS: {"collection": "Collection"},
-    T_COLORS: {"color": "Couleur"},
+    T_COLORS: {"color": "Couleur", "variants": "Aussi écrite sur les factures", "tag": "Étiquette boutique"},
     T_SETTINGS: {"key": "Réglage", "value": "Valeur"},
     T_FORMATS: {"name": "Fournisseur", "columns": "Colonnes (ancien modèle)", "notes": "Notes", "match": "Identifiant",
                 "table": "En-têtes", "size_system": "Système de tailles", "size_chart": "Tableau de tailles",
@@ -85,6 +90,7 @@ SHEET_COLUMNS: dict[str, dict[str, str]] = {
 _OPTIONAL_KEYS: dict[str, list[str]] = {
     T_TYPES: ["size_chart"],
     T_BRANDS: ["detected"],  # vide = oui ; « non » = marque fixée par un modèle, pas cherchée dans les désignations
+    T_COLORS: ["variants", "tag"],  # vide = couleur lue et écrite telle quelle, étiquette = la couleur elle-même
     T_FORMATS: [k for k in SHEET_COLUMNS[T_FORMATS] if k not in ("name", "columns", "notes")],
 }
 # Onglet -> en-têtes obligatoires / facultatifs (messages d'erreur, diagnostic)
@@ -102,7 +108,8 @@ DOC_SHEETS: dict[str, list[str]] = {
 ALL_SHEETS = list(SHEET_COLUMNS)
 # Lignes de l'onglet Réglages : clé interne -> libellé de la colonne « Réglage » (clé interne acceptée à la lecture)
 SETTING_LABELS = {"title_ignore": "Mots retirés des titres", "sized_numeric_kinds": "Types à tailles numériques",
-                  "own_identifiers": "Nos identifiants"}
+                  "own_identifiers": "Nos identifiants", "color_labels": "Étiquettes couleur",
+                  "color_tag": "Étiquette couleur dans les Tags"}
 # Listes déroulantes posées à la création d'un onglet (confort d'édition, non bloquantes)
 DROPDOWNS: dict[str, dict[str, list[str]]] = {
     T_TYPES: {"kind": VALID_KINDS}, T_BRANDS: {"detected": ["oui", "non"]}, T_SIZES: {"system": SIZE_SYSTEMS},
@@ -376,6 +383,32 @@ def _settings(records: list[dict[str, str]]) -> dict[str, str]:
     return {names.get(header_key(r["key"]), r["key"]): r["value"] for r in records if r["key"]}
 
 
+def _color_fields(records: list[dict[str, str]], settings: Mapping[str, str]) -> dict:
+    """Onglet Couleurs (variantes, étiquette) et réglages des étiquettes -> clés color_* du document des règles.
+
+    Seules les valeurs qui diffèrent du défaut sont écrites : un document sans ces clés (ancien format, JSON d'avant
+    les variantes) fait l'aller-retour à l'identique."""
+    out: dict = {}
+    variants = {r["color"]: _split_list(r["variants"]) for r in records if r["color"] and _split_list(r["variants"])}
+    tags = {r["color"]: r["tag"] for r in records if r["color"] and r["tag"]}
+    labels = _split_list(settings.get("color_labels", LIST_SEP.join(DEFAULT_COLOR_LABELS)))
+    if variants:
+        out["color_variants"] = variants
+    if tags:
+        out["color_tags"] = tags
+    if labels != DEFAULT_COLOR_LABELS:
+        out["color_labels"] = labels
+    if _is_no(settings.get("color_tag", "oui")):
+        out["color_tag"] = False
+    return out
+
+
+def _color_rows(rules: Mapping) -> list[list[str]]:
+    """Onglet Couleurs : une ligne par couleur du titre, avec ses variantes (« ; ») et son étiquette."""
+    variants, tags = rules.get("color_variants") or {}, rules.get("color_tags") or {}
+    return [[c, LIST_SEP.join(_as_list(variants.get(c))), str(tags.get(c) or "")] for c in rules.get("colors", [])]
+
+
 def _is_rule(r: Mapping[str, str]) -> bool:
     """Ligne de Types de produits qui est une règle de détection. Une ligne avec seulement un Code (et un Type Shopify
     ou des collections) garde une association sans règle : rien n'est perdu, mais rien n'est détecté."""
@@ -392,6 +425,7 @@ def sheets_to_doc(name: str, sheets: Mapping[str, Rows]) -> dict:
         return {
             "brands": [r["brand"] for r in t(T_BRANDS) if r["brand"] and not _is_no(r["detected"])],
             "colors": [r["color"] for r in t(T_COLORS) if r["color"]],
+            **_color_fields(t(T_COLORS), settings),
             "product_types": [
                 {
                     "keywords": [k.lower() for k in _split_codes(r["keywords"])],
@@ -496,11 +530,13 @@ def docs_to_sheets(docs: Mapping[str, Mapping]) -> dict[str, Rows]:
     if rules is not None or coll is not None:
         out[T_BRANDS] = _sheet(T_BRANDS, _brand_rows(rules, coll or {}))
     if rules is not None:
-        out[T_COLORS] = _sheet(T_COLORS, [[c] for c in rules.get("colors", [])])
+        out[T_COLORS] = _sheet(T_COLORS, _color_rows(rules))
         out[T_SETTINGS] = _sheet(T_SETTINGS, [
             [SETTING_LABELS["title_ignore"], LIST_SEP.join(rules.get("title_ignore", []))],
             [SETTING_LABELS["sized_numeric_kinds"], LIST_SEP.join(rules.get("sized_numeric_kinds", ["apparel"]))],
             [SETTING_LABELS["own_identifiers"], LIST_SEP.join(rules.get("own_identifiers", DEFAULT_OWN_IDENTIFIERS))],
+            [SETTING_LABELS["color_labels"], LIST_SEP.join(rules.get("color_labels", DEFAULT_COLOR_LABELS))],
+            [SETTING_LABELS["color_tag"], "oui" if rules.get("color_tag", True) else "non"],
         ])
     if coll is not None:
         out[T_COLLECTIONS] = _sheet(T_COLLECTIONS, [[c] for c in coll.get("allowed", [])])

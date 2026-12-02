@@ -20,7 +20,8 @@ def test_build_csv_grouping_and_rules():
     tee = df[df["URL handle"] == df["URL handle"].iloc[0]]
     assert len(tee) == 2 and tee["Title"].iloc[1] == ""
     assert set(tee["Option1 name"]) == {"Taille"} and list(tee["Option1 value"]) == ["M", "L"]
-    assert df["Tags"].iloc[0] == "nouveautés" and df["Published on online store"].iloc[0] == "FALSE"
+    # étiquette couleur en fin de Tags (sans variante configurée : la couleur du titre elle-même)
+    assert df["Tags"].iloc[0] == "nouveautés, Black" and df["Published on online store"].iloc[0] == "FALSE"
     wheel = df[df["Option1 name"] == "Dureté"].iloc[0]
     assert wheel["Option2 value"] == "56mm" and wheel["Title"].endswith("56MM - 99D")
     wallet = df[df["Vendor"] == "DGK"].iloc[1]

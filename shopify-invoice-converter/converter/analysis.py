@@ -203,7 +203,7 @@ def analyze(
     a.chosen = best_version(a.candidates, versions) if choice in versions else None
     a.chosen = a.chosen or next((c for c in a.candidates if c.name == choice), None)
     if a.chosen is None:
-        a.error = f"Le format « {choice} » n'existe plus : choisissez-en un autre."
-    elif not a.chosen.items:
-        a.error = "Aucun article détecté avec ce format. Essayez un autre format ou la détection automatique."
+        a.error = f"Le modèle « {choice} » n'existe plus : choisissez-en un autre."
+    elif not a.chosen.items:  # l'écran d'analyse le repère (chosen sans articles) pour proposer une nouvelle version
+        a.error = "Aucun article lu avec ce modèle : la facture ne correspond pas à sa mise en page."
     return a

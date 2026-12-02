@@ -317,6 +317,22 @@ def not_article_label(text: str, article_texts: Iterable[str] = ()) -> str:
     return str(text).strip()
 
 
+# Contrôles bloquants qui trahissent une mauvaise lecture par le modèle (écran d'analyse) ; hors total HT (à confirmer
+# dans l'assistant), n° de TVA et nom (propres à l'enregistrement)
+READING_KEYS = ("units", "orphans", "pages", "clean", "arithmetic", "qty", "descriptions")
+
+
+def reading_doubts(analysis: Analysis, template: Optional[dict] = None) -> list[Check]:
+    """Contrôles bloquants d'une facture lue avec un modèle enregistré : le modèle la lit sans doute mal.
+
+    Les contrôles forcés à l'enregistrement du modèle (option forced_checks) sont ignorés : ils ont leur propre rappel.
+    """
+    template = template or {}
+    forced = [str(f) for f in template.get("forced_checks") or []]
+    report = quality_report(analysis, units_label=str(template.get("units_label") or ""))
+    return [c for c in report.blocking if c.key in READING_KEYS and not any(f.startswith(f"{c.label} (") for f in forced)]
+
+
 def forced_entry(check: Check, justification: str, author: str, day: str) -> str:
     """Trace d'un contrôle forcé, gardée dans le modèle (option forced_checks et notes) : « Unités (104 lues, 52 annoncées)
     — justification — par Marie, le 2026-11-30 »."""
@@ -471,8 +487,10 @@ def _column_checks(items: list[LineItem], mapping: Optional[dict[str, str]], col
             unknown = unknown_colors(read, colors)
             if unknown:
                 checks.append(Check("color_unknown", "Couleurs hors liste", STATUS_WARNING,
-                                    f"{', '.join(unknown[:8])} : acceptées telles quelles dans les titres ; ajoutez-les à la liste des "
-                                    "couleurs (Paramètres Shopify → Données métier) pour les reconnaître aussi dans les désignations"))
+                                    f"{', '.join(unknown[:8])} : acceptées telles quelles dans les titres ; ajoutez-les aux couleurs "
+                                    "(Paramètres Shopify → Données métier → « ✂️ Mots du titre »), comme nouvelle couleur ou comme "
+                                    "variante d'une couleur existante (ex. « GRY » sur la ligne Grey), pour les reconnaître aussi "
+                                    "dans les désignations"))
     return checks
 
 
@@ -523,7 +541,8 @@ def quality_report(
     (conflits de nom et de n° de TVA) ; `replacing` = l'utilisateur remplace le modèle existant du même nom ;
     `units_label` = libellé du total d'unités propre au fournisseur (option `units_label` du modèle) ;
     `declared_units` = total d'unités annoncé corrigé à la main par l'utilisateur (remplace celui lu sur la facture) ;
-    `mapping` = colonnes du modèle (contrôle des colonnes Taille et Couleur) ; `colors` = liste des couleurs connues.
+    `mapping` = colonnes du modèle (contrôle des colonnes Taille et Couleur) ; `colors` = écritures connues des couleurs
+    (normalizer.color_reads : couleurs du titre et leurs variantes).
     """
     own = list(own)
     return QualityReport([*_supplier_checks(analysis, match, name, own, templates or {}, replacing),

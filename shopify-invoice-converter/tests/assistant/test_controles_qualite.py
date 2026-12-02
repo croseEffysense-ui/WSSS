@@ -6,7 +6,7 @@ from converter.analysis import AUTO, analyze
 from converter.models import LineItem
 from converter.quality import (
     KIND_HT, KIND_OTHER, KIND_TAX, KIND_TTC, STATUS_BLOCKING, STATUS_OK, STATUS_WARNING, PrintedTotal, best_total, fees,
-    printed_totals, quality_report,
+    printed_totals, quality_report, reading_doubts,
 )
 from converter.table_parser import ROLE_IGNORED, ROLE_ITEM, ROLE_OUTSIDE, LineTrace
 
@@ -134,6 +134,17 @@ def test_name_checks():
 def test_empty_analysis_blocks():
     r = quality_report(_analysis([]), name="N")
     assert not r.can_save and _status(r, "items") == STATUS_BLOCKING
+
+
+# ----------------------------- Écran d'analyse : doutes sur la lecture -----------------------------
+def test_reading_doubts_only_reading_checks_and_skip_forced():
+    clean = _analysis([_item("AB-1", 2, 10.0)], text="Total units: 2")
+    assert reading_doubts(clean) == []  # ni total HT ni n° de TVA ni nom : propres à l'enregistrement
+    wrong = _analysis([_item("AB-1", 2, 10.0)], text="Total units: 3")
+    assert [c.key for c in reading_doubts(wrong)] == ["units"]
+    forced = {"forced_checks": ["Unités (2 lues, 3 annoncées) — facture fausse — par Marie, le 2026-11-30"]}
+    assert reading_doubts(wrong, forced) == []  # déjà rappelé par l'avertissement « contrôles forcés »
+    assert reading_doubts(_analysis([])) == []  # aucun article : cas de l'erreur, pas d'un doute
 
 
 # ----------------------------- Vraies factures -----------------------------

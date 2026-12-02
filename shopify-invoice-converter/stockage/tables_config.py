@@ -10,6 +10,7 @@ from converter.formats import (
 )
 from converter.sizes import DOC_SIZES, SIZE_SYSTEMS, size_key, validate_charts
 
+from .fiches_config import ERROR, TAG_AS_COLOR, ColorRow, color_problems
 from .sources import DOC_FORMATS
 
 
@@ -50,6 +51,26 @@ def clean_list(values, label: str) -> tuple[list[str], list[str]]:
         seen.add(v.lower())
         out.append(v)
     return out, errors
+
+
+def validate_color_rows(df: pd.DataFrame, labels: list[str], ignored: list[str]) -> tuple[list[ColorRow], list[str]]:
+    """Tableau éditable des couleurs (color, variants « A ; B », tag) -> (lignes à enregistrer, erreurs bloquantes).
+
+    Lignes vides ignorées ; une variante identique à sa couleur du titre est retirée (sans effet)."""
+    rows: list[ColorRow] = []
+    errors: list[str] = []
+    for _, r in df.iterrows():
+        color, tag = _cell(r.get("color")), _cell(r.get("tag"))
+        tag = "" if tag == TAG_AS_COLOR else tag
+        variants = [v.strip() for v in _cell(r.get("variants")).split(";") if v.strip()]
+        if not color:
+            if variants or tag:
+                errors.append(f"Ligne sans « Couleur dans le titre » ({', '.join(variants) or tag}) : complétez-la ou supprimez-la.")
+            continue
+        variants = [v for v in variants if v.lower() != color.lower()]
+        rows.append(ColorRow(color, variants, tag))
+    errors += [p.message for p in color_problems(rows, labels, ignored) if p.level == ERROR]
+    return rows, errors
 
 
 def validate_size_charts(df: pd.DataFrame) -> tuple[list[dict], list[str]]:
@@ -128,7 +149,8 @@ def _alpha(text) -> str:
 
 def sort_section(doc_name: str, data: dict, section: str = "") -> dict:
     """Copie de `data` avec les éléments de la section triés par ordre alphabétique."""
-    if doc_name == "product_rules.json" and section in ("brands", "colors", "title_ignore"):
+    # couleurs : variantes et étiquettes sont rangées par couleur du titre, seul l'ordre des lignes change
+    if doc_name == "product_rules.json" and section in ("brands", "colors", "title_ignore", "color_labels"):
         return {**data, section: sorted(data.get(section, []), key=_alpha)}
     # Pas de tri des familles de produits : leur ordre décide de la détection (boutons ⬆️⬇️ des fiches)
     if doc_name == "collections.json":

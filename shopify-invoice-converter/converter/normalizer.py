@@ -46,6 +46,8 @@ class Product:
     option2_name: str = ""
     option2_value: str = ""
     warnings: list[str] = field(default_factory=list)
+    color: str = ""  # couleur écrite dans le titre (après association des variantes)
+    color_read: str = ""  # couleur telle que lue (désignation ou colonne Couleur) : « Gray » pour « Grey »
 
 
 def slugify(text: str) -> str:
@@ -137,22 +139,72 @@ def _fold(text: str) -> str:
     return " ".join(text.lower().split())
 
 
-def column_color(color: str, description: str, colors: list[str]) -> tuple[str, str, Optional[str]]:
+# ----------------------------- Couleurs regroupées -----------------------------
+# Une couleur du titre (liste rules["colors"]) peut avoir des variantes, écrites autrement sur les factures
+# (rules["color_variants"] : {"Grey": ["Gray", "Gris"]}) et une étiquette pour les Tags (rules["color_tags"] :
+# {"Grey": "Gris"} ; absente = la couleur du titre). Sans variantes, chaque couleur est lue et écrite telle quelle.
+def color_reads(rules: dict) -> list[str]:
+    """Toutes les écritures reconnues : couleurs du titre puis leurs variantes (sans doublon, casse ignorée)."""
+    out: dict[str, str] = {}
+    for c in [*rules.get("colors", []), *(v for vs in (rules.get("color_variants") or {}).values() for v in as_list(vs))]:
+        if _clean(c):
+            out.setdefault(_fold(c), _clean(c))
+    return list(out.values())
+
+
+def color_aliases(rules: dict) -> dict[str, str]:
+    """Écriture repliée (_fold) -> couleur du titre. La couleur du titre l'emporte sur une variante de même écriture."""
+    out: dict[str, str] = {}
+    for title, variants in (rules.get("color_variants") or {}).items():
+        for v in as_list(variants):
+            if _clean(v):
+                out.setdefault(_fold(v), _clean(title))
+    out.update({_fold(c): _clean(c) for c in rules.get("colors", []) if _clean(c)})
+    return out
+
+
+def color_tag(color: str, rules: dict) -> str:
+    """Étiquette couleur des Tags : celle de la couleur du titre, sinon la couleur elle-même ("" si désactivée)."""
+    if not _clean(color) or not rules.get("color_tag", True):
+        return ""
+    tags = {_fold(k): _clean(v) for k, v in (rules.get("color_tags") or {}).items() if _clean(v)}
+    return tags.get(_fold(color), _clean(color))
+
+
+def merged_colors(products: list) -> dict[str, list[str]]:
+    """Couleurs du titre obtenues à partir d'une autre écriture : {"Grey": ["Gray", "Grey"]} (aperçu de l'étape 2).
+
+    Seules les couleurs réécrites sont listées (« GREY » lu pour « Grey » n'est pas une réécriture)."""
+    reads: dict[str, dict[str, str]] = {}
+    for p in products:
+        if p.color and p.color_read:
+            reads.setdefault(p.color, {}).setdefault(_fold(p.color_read), p.color_read)
+    return {c: list(r.values()) for c, r in reads.items() if any(k != _fold(c) for k in r)}
+
+
+def column_color(color: str, description: str, colors: list[str],
+                 aliases: Optional[dict[str, str]] = None) -> tuple[str, str, Optional[str]]:
     """Couleur lue dans la colonne « Couleur » du modèle (prioritaire, jamais devinée).
 
     Retourne (couleur du titre, description sans cette couleur, alerte ou None). Écrite comme dans la liste des couleurs
     si elle y figure (« BLACK » -> « Black ») ; sinon gardée telle quelle (casse de titre si tout en majuscules) avec une
     alerte. Retirée de la désignation (occurrence la plus à droite) pour ne pas apparaître deux fois dans le titre.
+    `aliases` (color_aliases) : une variante est écrite comme sa couleur du titre (« GRAY » -> « Grey ») et toute
+    écriture de ce groupe est retirée de la désignation.
     """
+    aliases = aliases or {}
     raw = _clean(color)
     known = next((c for c in colors if _fold(c) == _fold(raw)), None)
+    known = aliases.get(_fold(raw), known)
     problem = None
     if known is None:
         known = raw.title() if raw.isupper() else raw
         problem = (f"Couleur « {known} » (colonne Couleur) absente de la liste des couleurs : acceptée telle quelle. "
-                   "Ajoutez-la dans Paramètres Shopify → Données métier → couleurs (onglet colors du Sheet) pour la reconnaître "
-                   "aussi dans les désignations.")
-    found = [m for phrase in {raw, known} for m in _phrase_re(phrase).finditer(description)]
+                   "Ajoutez-la dans Paramètres Shopify → Données métier → « ✂️ Mots du titre » → 🎨 Couleurs, comme nouvelle "
+                   "couleur ou comme variante d'une couleur existante (colonne « Aussi écrite sur les factures », "
+                   "ex. « GRY » sur la ligne Grey), pour la reconnaître aussi dans les désignations.")
+    group = {c for c in colors if aliases.get(_fold(c), c) == known}  # toutes les écritures de la même couleur
+    found = [m for phrase in {raw, known, *group} for m in _phrase_re(phrase).finditer(description)]
     if not found:
         return known, description, problem
     m = max(found, key=lambda m: (m.end(), m.end() - m.start()))
@@ -165,14 +217,17 @@ def unknown_colors(values: list[str], colors: list[str]) -> list[str]:
     return list(dict.fromkeys(_clean(v) for v in values if _clean(v) and _fold(_clean(v)) not in known))
 
 
-def _title_color(item: LineItem, text: str, colors: list[str], warnings: list[str]) -> tuple[str, str]:
-    """(couleur de fin de titre, reste de la désignation) : colonne Couleur du modèle, sinon couleur de la désignation."""
+def _title_color(item: LineItem, text: str, rules: dict, warnings: list[str]) -> tuple[str, str, str]:
+    """(couleur de fin de titre, reste de la désignation, couleur lue) : colonne Couleur du modèle, sinon couleur de
+    la désignation. Une variante est écrite comme sa couleur du titre (« Gray » -> « Grey »)."""
+    colors, aliases = color_reads(rules), color_aliases(rules)
     if not _clean(item.color):  # colonne vide (ou « - ») : comportement des modèles sans colonne Couleur
-        return detect_color(text, colors)
-    color, rest, problem = column_color(item.color, text, colors)
+        read, rest = detect_color(text, colors)
+        return aliases.get(_fold(read), read), rest, read
+    color, rest, problem = column_color(item.color, text, colors, aliases)
     if problem:
         warnings.append(problem)
-    return color, rest
+    return color, rest, _clean(item.color)
 
 
 def remove_words(description: str, words: list[str]) -> str:
@@ -197,8 +252,9 @@ def as_list(value) -> list[str]:
     return [str(v) for v in value] if isinstance(value, list) else [str(value)]
 
 
-def product_tags(type_key: str, brand: str, collections: dict) -> tuple[list[str], list[str]]:
-    """(tags, alertes) : « nouveautés » + collections du type + collections de la marque, uniquement celles autorisées."""
+def product_tags(type_key: str, brand: str, collections: dict, color_tag: str = "") -> tuple[list[str], list[str]]:
+    """(tags, alertes) : « nouveautés » + collections du type + collections de la marque, uniquement celles autorisées,
+    puis l'étiquette couleur (`color_tag`, ex. « Gris ») si elle n'y est pas déjà (casse ignorée)."""
     allowed = set(collections.get("allowed", []))
     wanted = as_list(collections.get("by_type_key", {}).get(type_key)) if type_key else []
     by_brand = {k.lower(): v for k, v in collections.get("by_brand", {}).items()}
@@ -211,6 +267,11 @@ def product_tags(type_key: str, brand: str, collections: dict) -> tuple[list[str
             warnings.append(f"Collection « {coll} » non ajoutée : son nom contient une virgule (impossible en tag)")
         elif coll not in tags:
             tags.append(coll)
+    color_tag = _clean(color_tag)
+    if "," in color_tag:  # même règle que les collections
+        warnings.append(f"Étiquette couleur « {color_tag} » non ajoutée : elle contient une virgule (impossible en tag)")
+    elif color_tag and _fold(color_tag) not in {_fold(t) for t in tags}:
+        tags.append(color_tag)
     return tags, warnings
 
 
@@ -263,6 +324,7 @@ def normalize_item(
 
     tokens = remaining.split()
     opt = {"n1": "", "v1": "", "n2": "", "v2": ""}
+    color, color_read = "", ""  # roues : pas de couleur
     tail_parts: list[str] = []
 
     if kind == "deck":
@@ -274,7 +336,7 @@ def normalize_item(
             opt.update(n1="Largeur", v1=w)  # la largeur est une variante : plus dans le titre
         else:
             warnings.append("Largeur de planche non trouvée dans la désignation (ex. 8.25) : complétez l'option Largeur à l'étape 3.")
-        color, rest = _title_color(item, " ".join(tokens), rules.get("colors", []), warnings)
+        color, rest, color_read = _title_color(item, " ".join(tokens), rules, warnings)
         if color:
             tokens = rest.split()
             tail_parts.append(color)
@@ -306,7 +368,7 @@ def normalize_item(
             opt["v1"], problem = convert_size(opt["v1"], size_system, chart, charts or {})
             if problem:
                 warnings.append(problem)
-        color, rest = _title_color(item, " ".join(tokens), rules.get("colors", []), warnings)
+        color, rest, color_read = _title_color(item, " ".join(tokens), rules, warnings)
         if color:
             tokens = rest.split()
             tail_parts.append(color)
@@ -338,7 +400,7 @@ def normalize_item(
         warnings.append(("Prix de vente laissé vide : la facture n'indique pas de prix public TTC. Saisissez-le à l'étape 2 (colonne « Prix public TTC »), "
                          "ou à l'étape 3 (colonne Price). Option : activer le prix calculé dans Paramètres Shopify → Réglages de conversion."))
 
-    tags, tag_warnings = product_tags(type_key, brand, collections)
+    tags, tag_warnings = product_tags(type_key, brand, collections, color_tag(color, rules))
     warnings += tag_warnings
 
     return Product(
@@ -360,4 +422,6 @@ def normalize_item(
         option2_name=opt["n2"],
         option2_value=opt["v2"],
         warnings=warnings,
+        color=color,
+        color_read=color_read,
     )

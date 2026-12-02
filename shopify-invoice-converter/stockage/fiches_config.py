@@ -15,10 +15,10 @@ from dataclasses import dataclass, field, replace
 from typing import Optional
 
 from converter.models import LineItem
-from converter.normalizer import _phrase_re, as_list, normalize_item, slugify
+from converter.normalizer import _fold, _phrase_re, as_list, normalize_item, slugify
 from converter.sizes import chart_names
 
-from .sources import VALID_KINDS
+from .sources import DEFAULT_COLOR_LABELS, VALID_KINDS
 
 # Écrans de Données métier (repris dans les messages de santé de la configuration)
 SCREEN_FAMILIES = "👕 Familles de produits"
@@ -412,6 +412,166 @@ def word_list_conflicts(colors: list[str], ignored: list[str]) -> list[str]:
     return [c for c in colors if c.lower() in ign]
 
 
+# ----------------------------- 🎨 Couleurs regroupées -----------------------------
+@dataclass
+class ColorRow:
+    """Une couleur écrite dans le titre, ses autres écritures sur les factures et son étiquette des Tags."""
+
+    color: str  # couleur écrite dans le titre (ex. Grey)
+    variants: list[str] = field(default_factory=list)  # aussi écrite sur les factures (ex. Gray, Gris)
+    tag: str = ""  # étiquette boutique (vide = la couleur elle-même)
+
+
+# Choix « pas d'étiquette particulière » de la liste déroulante (une cellule vide s'y afficherait « None »)
+TAG_AS_COLOR = "(couleur du titre)"
+
+
+# Synonymes évidents pour la proposition de regroupement : couleur du titre (anglais) -> (autres écritures,
+# étiquette française grand public). Ne sert qu'à PROPOSER : rien n'est enregistré sans l'accord de l'utilisateur.
+COLOR_SYNONYMS: dict[str, tuple[list[str], str]] = {
+    "Black": (["Noir", "BLK"], "Noir"),
+    "White": (["Blanc", "WHT"], "Blanc"),
+    "Grey": (["Gray", "Gris", "GRY"], "Gris"),
+    "Red": (["Rouge"], "Rouge"),
+    "Blue": (["Bleu"], "Bleu"),
+    "Navy": (["Bleu Marine", "Marine", "NVY"], "Bleu marine"),
+    "Green": (["Vert"], "Vert"),
+    "Olive": (["Kaki"], "Kaki"),
+    "Yellow": (["Jaune"], "Jaune"),
+    "Orange": ([], "Orange"),
+    "Brown": (["Marron"], "Marron"),
+    "Beige": ([], "Beige"),
+    "Cream": (["Crème", "Creme"], "Crème"),
+    "Natural": (["Naturel", "Écru", "Ecru"], "Écru"),
+    "Pink": (["Rose"], "Rose"),
+    "Purple": (["Violet"], "Violet"),
+    "Multi": (["Multicolore", "Multicolor"], "Multicolore"),
+}
+
+
+def color_rows_from_rules(rules: dict) -> list[ColorRow]:
+    """Vue « une ligne par couleur du titre » de la liste des couleurs, de leurs variantes et de leurs étiquettes."""
+    variants, tags = rules.get("color_variants") or {}, rules.get("color_tags") or {}
+    return [ColorRow(c, as_list(variants.get(c)), str(tags.get(c) or "")) for c in rules.get("colors", [])]
+
+
+def rules_from_color_rows(rows: list[ColorRow], rules: dict) -> dict:
+    """Décomposition inverse : copie de `rules` avec colors, color_variants et color_tags (clés vides retirées)."""
+    out = {k: v for k, v in rules.items() if k not in ("color_variants", "color_tags")}
+    out["colors"] = [r.color for r in rows]
+    variants = {r.color: list(r.variants) for r in rows if r.variants}
+    tags = {r.color: r.tag for r in rows if r.tag}
+    if variants:
+        out["color_variants"] = variants
+    if tags:
+        out["color_tags"] = tags
+    return out
+
+
+def color_labels(rules: dict) -> list[str]:
+    """Étiquettes proposées dans la liste déroulante (réglage « Étiquettes couleur »)."""
+    return list(rules.get("color_labels") or DEFAULT_COLOR_LABELS)
+
+
+def color_problems(rows: list[ColorRow], labels: list[str], ignored: list[str]) -> list[Problem]:
+    """Conflits (bloquants) et points à vérifier de la vue Couleurs.
+
+    Bloquant : une même écriture dans deux lignes (ou deux fois dans une ligne), une virgule dans une étiquette.
+    Alerte : étiquette absente de la liste proposée (« orpheline »), couleur aussi dans les Mots supprimés."""
+    out: list[Problem] = []
+    seen: dict[str, str] = {}  # écriture repliée -> couleur du titre de la 1ʳᵉ ligne qui la contient
+    for r in rows:
+        for written in [r.color, *r.variants]:
+            key = _fold(written)
+            if not key:
+                continue
+            if key in seen:
+                where = "la même ligne" if seen[key] == r.color else f"la ligne « {seen[key]} »"
+                out.append(Problem(ERROR, f"« {written} » est écrit deux fois (ligne « {r.color} » et {where}) : "
+                                          "gardez-le à un seul endroit."))
+            else:
+                seen[key] = r.color
+        if "," in r.tag:
+            out.append(Problem(ERROR, f"Étiquette « {r.tag} » (ligne « {r.color} ») : pas de virgule, Shopify la couperait en deux."))
+    known = {_fold(lab) for lab in labels}
+    for r in rows:
+        if r.tag and "," not in r.tag and _fold(r.tag) not in known:
+            out.append(Problem(WARNING, f"Étiquette « {r.tag} » (ligne « {r.color} ») absente des étiquettes proposées : "
+                                        "faute de frappe ? Ajoutez-la à la liste des étiquettes si elle est voulue."))
+    reads = [w for r in rows for w in (r.color, *r.variants)]
+    for word in word_list_conflicts(reads, ignored):
+        out.append(Problem(WARNING, f"« {word} » est aussi dans les Mots supprimés : il est effacé avant d'être lu comme couleur."))
+    return out
+
+
+def _canonical(written: str) -> str:
+    """Couleur du titre « évidente » d'une écriture (synonyme connu), "" si inconnue."""
+    key = _fold(written)
+    for color, (synonyms, _label) in COLOR_SYNONYMS.items():
+        if key in {_fold(color), *(_fold(s) for s in synonyms)}:
+            return color
+    return ""
+
+
+def color_hints(rows: list[ColorRow]) -> dict[str, str]:
+    """Couleur seule qui ressemble à une autre ligne : {"Gray": "Grey"} (proposition, jamais appliquée d'office)."""
+    by_canon: dict[str, list[ColorRow]] = {}
+    for r in rows:
+        canon = _canonical(r.color)
+        if canon:
+            by_canon.setdefault(canon, []).append(r)
+    out: dict[str, str] = {}
+    for canon, group in by_canon.items():
+        if len(group) > 1:
+            target = next((r for r in group if _fold(r.color) == _fold(canon)), group[0])
+            out.update({r.color: target.color for r in group if r is not target})
+    return out
+
+
+def suggest_color_groups(rows: list[ColorRow]) -> tuple[list[ColorRow], list[str]]:
+    """Proposition de regroupement des synonymes évidents (Gray, Gris -> Grey ; Noir -> Black) et d'étiquettes
+    françaises pour les lignes qui n'en ont pas. Retourne (lignes proposées, changements lisibles) ; rien n'est
+    enregistré ici. Les couleurs inconnues de la table des synonymes restent telles quelles."""
+    hints = color_hints(rows)
+    by_color = {r.color: r for r in rows}
+    merged: dict[str, ColorRow] = {}
+    changes: list[str] = []
+    for r in rows:
+        if r.color not in hints:
+            merged[r.color] = ColorRow(r.color, list(r.variants), r.tag)
+    for color, target in hints.items():
+        src, dst = by_color[color], merged[target]
+        for written in (src.color, *src.variants):
+            if _fold(written) not in {_fold(v) for v in (dst.color, *dst.variants)}:
+                dst.variants.append(written)
+        dst.tag = dst.tag or src.tag
+        changes.append(f"« {color} » devient une écriture de « {target} »")
+    for row in merged.values():
+        label = COLOR_SYNONYMS.get(_canonical(row.color), ([], ""))[1]
+        if not row.tag and label:
+            row.tag = label
+            changes.append(f"Étiquette de « {row.color} » : {label}")
+    return list(merged.values()), changes
+
+
+def color_status(row: ColorRow, rows: list[ColorRow], problems: list[Problem]) -> str:
+    """Colonne « État » de la vue Couleurs : ⛔ conflit, ⚠️ à vérifier, 💡 ressemble à une autre ligne, ✅ sinon."""
+    mine = [p for p in problems if f"« {row.color} »" in p.message]
+    if any(p.level == ERROR for p in mine):
+        return "⛔ conflit"
+    if mine:
+        return "⚠️ à vérifier"
+    hint = color_hints(rows).get(row.color)
+    if hint:
+        return f"💡 ressemble à {hint}"
+    return "✅"
+
+
+def color_example(row: ColorRow) -> str:
+    """Colonne « Exemple » : fin de titre et étiquette obtenues."""
+    return f"… - {row.color}  ·  Tags : …, {row.tag or row.color}"
+
+
 # ----------------------------- Essai d'une désignation -----------------------------
 @dataclass
 class TryResult:
@@ -422,6 +582,8 @@ class TryResult:
     shopify_type: str
     tags: str
     warnings: list[str]
+    color: str = ""  # couleur écrite dans le titre
+    color_read: str = ""  # couleur telle que lue dans la désignation (« Gray » pour « Grey »)
 
 
 def try_designation(text: str, rules: dict, mapping: dict, collections: dict) -> TryResult:
@@ -431,4 +593,5 @@ def try_designation(text: str, rules: dict, mapping: dict, collections: dict) ->
     variant = " · ".join(f"{n} = {v}" for n, v in ((p.option1_name, p.option1_value), (p.option2_name, p.option2_value)) if n)
     # alertes sans objet hors facture (prix, coût)
     keep = [w for w in p.warnings if not w.startswith(("Prix de vente", "Coût absent"))]
-    return TryResult(names.get(p.type_key, ""), p.title, p.vendor, variant, p.product_type, p.tags, keep)
+    return TryResult(names.get(p.type_key, ""), p.title, p.vendor, variant, p.product_type, p.tags, keep,
+                     p.color, p.color_read)

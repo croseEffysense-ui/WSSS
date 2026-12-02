@@ -21,6 +21,7 @@ from converter.diagnostic_bundle import build_bundle
 from converter.formats import entry_version, next_version, normalize_label, upsert_template, validate_table, version_caption
 from converter.identifiers import KIND_DOMAIN, KIND_SIREN, find_identifiers
 from converter.models import items_to_df
+from converter.normalizer import color_reads
 from converter.page_image import ColumnBox, render_page
 from converter.quality import (
     ACTION_FORCE, ACTION_HEADER, ACTION_NAME, ACTION_NOT_ARTICLE, ACTION_SUPPLIER, ACTION_TABLE, ACTION_TOTAL, ACTION_UNITS,
@@ -111,9 +112,14 @@ def _page_png(pdf_bytes: bytes, page: int, boxes: tuple, header: Optional[tuple]
 
 
 # ----------------------------- État -----------------------------
-def start_wizard(edit: str = "", pdf: Optional[WizardPdf] = None) -> None:
-    """Ouvre l'assistant (création, ou modification du modèle `edit`, éventuellement avec une facture déjà déposée)."""
+def start_wizard(edit: str = "", pdf: Optional[WizardPdf] = None, version_label: str = "") -> None:
+    """Ouvre l'assistant (création, ou modification du modèle `edit`, éventuellement avec une facture déjà déposée).
+
+    `version_label` : libellé proposé à l'écran 6 pour la nouvelle version (modifiable, ignoré pour une correction).
+    """
     st.session_state["wiz"] = {"step": 2 if pdf else 1, "edit": edit, "pdf": pdf, "extra": []}
+    if version_label:
+        st.session_state["wiz"]["version_label"] = version_label
 
 
 def _wiz() -> dict:
@@ -405,7 +411,7 @@ def _report(w: dict, proposal: Proposal, ev: Evaluation, templates: dict, printe
     replacing = _existing(w, templates) is not None and (same or bool(w.get("mode")))
     return quality_report(ev.analysis, printed_total=printed, match=_match(w, proposal), name=name,
                           own=own_identifiers(), templates=templates, replacing=replacing, declared_units=w.get("units_fix"),
-                          mapping=ev.mapping, colors=load_json(DOC_RULES).get("colors", []))
+                          mapping=ev.mapping, colors=color_reads(load_json(DOC_RULES)))
 
 
 def _show_report(report: QualityReport) -> None:

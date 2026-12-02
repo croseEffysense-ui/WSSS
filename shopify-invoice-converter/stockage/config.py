@@ -11,7 +11,8 @@ from converter.formats import formats_from_doc
 from converter.sizes import chart_names, validate_charts
 
 from .fiches_config import (
-    SCREEN_BRANDS, SCREEN_COLLECTIONS, SCREEN_FAMILIES, SCREEN_SIZES, families_from_docs, keyword_conflicts,
+    ERROR, SCREEN_BRANDS, SCREEN_COLLECTIONS, SCREEN_FAMILIES, SCREEN_SIZES, SCREEN_WORDS, color_labels, color_problems,
+    color_rows_from_rules, families_from_docs, keyword_conflicts,
 )
 from . import records
 from .sources import DEFAULT_OWN_IDENTIFIERS, DOC_FORMATS, DOC_RULES, DOC_SCORES, VALID_KINDS, ConfigStore, LocalJsonStore
@@ -118,6 +119,9 @@ def config_health(
     issues += [f"{SCREEN_FAMILIES} : {m}" for found in keyword_conflicts(families).values() for m in found]
     if not collections.get("allowed"):
         issues.append(f"{SCREEN_COLLECTIONS} : aucune collection Shopify listée")
+    # couleurs : une même écriture dans deux lignes (modification à la main du Sheet) ; la première ligne l'emporte
+    issues += [f"{SCREEN_WORDS} → 🎨 Couleurs : {p.message}" for p in color_problems(
+        color_rows_from_rules(rules), color_labels(rules), rules.get("title_ignore", [])) if p.level == ERROR]
     return issues
 
 

@@ -11,8 +11,9 @@ from converter.breakdown import TypeCount, type_breakdown
 from converter.formats import archive_version, supplier_versions, version_caption
 from converter.model_check import ModelCheck, check_model
 from converter.models import df_to_items, items_to_df
-from converter.normalizer import normalize_item
+from converter.normalizer import merged_colors, normalize_item
 from converter.preview_edit import DISABLED_COLUMNS, SELECT_COLUMNS, dropdown_options, from_editable, to_editable
+from converter.quality import Check, reading_doubts
 from converter.shopify_builder import build_dataframe
 from converter.sizes import SIZE_SYSTEMS
 
@@ -30,6 +31,9 @@ SIZES_FR = "FR / EU (aucune conversion)"
 NO_CHART = "—"
 TYPE_GRID_COLUMNS = 5  # cartes par ligne dans la répartition par type (étape 2)
 TYPE_CHART_MIN = 3  # graphique de la répartition proposé à partir de ce nombre de types
+DOUBTS_SHOWN = 3  # raisons rappelées sous « Cette facture est mal lue ? »
+# bouton unique d'ouverture de l'assistant : aspect selon la lecture (échec total, lecture douteuse, lecture correcte)
+EDIT_UNREAD, EDIT_DOUBT, EDIT_OK = "unread", "doubt", "ok"
 
 PREVIEW_COLUMNS = [
     "Title", "URL handle", "Vendor", "Type", "Tags", "SKU", "Barcode",
@@ -87,10 +91,55 @@ def _archive_version(name: str, version: int) -> None:
         ss.archive_error = f"Archivage impossible : {exc}"
 
 
-def _edit_model(name: str, pdf_name: str, data: bytes) -> None:
-    """« ✏️ Modifier ce modèle » : l'assistant s'ouvre avec ce modèle et la facture déjà déposée."""
-    start_wizard(name, WizardPdf(pdf_name, data))
+def _edit_model(name: str, pdf_name: str, data: bytes, version_label: str = "") -> None:
+    """« Créer une nouvelle version » : l'assistant s'ouvre avec ce modèle et la facture déjà déposée ; à l'écran 6,
+    « nouvelle version » est présélectionnée (défaut de l'assistant pour un modèle modifié) avec ce libellé proposé."""
+    start_wizard(name, WizardPdf(pdf_name, data), version_label)
     ss.model = WIZARD
+
+
+def _edit_button(used: str, pdf: WizardPdf, templates: dict[str, dict], kind: str, where=st) -> None:
+    """Seul bouton d'ouverture de l'assistant (key="edit-model") : principal si le modèle ne lit rien, discret sinon."""
+    if kind == EDIT_OK:
+        label = "✏️ Créer une nouvelle version de ce modèle"
+    else:
+        label = f"🆕 Créer une nouvelle version du modèle « {templates[used].get('supplier', used)} » avec cette facture"
+    where.button(label, key="edit-model", type="primary" if kind == EDIT_UNREAD else "secondary", on_click=_edit_model,
+                 args=(used, pdf.name, pdf.data, f"Mise en page du {date.today():%d/%m/%Y}"),
+                 help="Ouvre l'assistant avec cette facture : nouvelle version du modèle (par défaut, les versions "
+                      "existantes restent utilisables) ou correction de la version actuelle.")
+
+
+def _render_unread(used: str, pdf: WizardPdf, templates: dict[str, dict], other_versions: bool,
+                   check: ModelCheck | None) -> None:
+    """Échec total (aucun article lu) : explication, nouvelle version mise en avant, autres pistes en secondaire."""
+    with st.container(border=True):
+        st.markdown("### 🧩 Ce modèle ne reconnaît pas cette facture")
+        st.markdown(f"Le modèle **{templates[used].get('supplier', used)}** n'a trouvé aucun article dans ce PDF. "
+                    "Le plus souvent, le fournisseur a changé la mise en page de ses factures.")
+        st.markdown("**Que faire ?** Créez une nouvelle version du modèle à partir de cette facture. L'assistant s'ouvre "
+                    "avec la facture déjà chargée et vous guide colonne par colonne.")
+        _edit_button(used, pdf, templates, EDIT_UNREAD)
+        st.caption("Les versions existantes restent utilisables pour les anciennes factures : rien n'est écrasé.")
+        if not other_versions and check is None:
+            return
+        st.divider()
+        if other_versions or (check is not None and check.suggestion):
+            st.caption("**Autres pistes**")
+        if other_versions:  # version imposée : les autres n'ont pas été essayées
+            st.button("🔁 Essayer les autres versions (choix automatique)", key="try-versions", on_click=_pick_version,
+                      args=("",))
+        if check is not None:  # n° de TVA : peut proposer une autre version ou un autre modèle
+            _render_model_check(check, templates)
+
+
+def _render_doubts(doubts: list[Check], used: str, pdf: WizardPdf, templates: dict[str, dict]) -> None:
+    """Lecture douteuse (contrôles bloquants sur les articles lus) : rappel discret de la nouvelle version."""
+    with st.container(border=True):
+        st.markdown("🤔 **Cette facture est mal lue ?** Le fournisseur a peut-être changé sa mise en page. "
+                    "Créez une nouvelle version du modèle : l'actuelle reste utilisable.")
+        st.caption("Repéré : " + " · ".join(f"{c.label} — {c.detail}" for c in doubts[:DOUBTS_SHOWN]))
+        _edit_button(used, pdf, templates, EDIT_DOUBT)
 
 
 def render_model_header(choice: str, cards, templates: dict[str, dict]) -> None:
@@ -208,9 +257,11 @@ def render_convert(choice: str, data: AppData) -> None:
         st.error(f"Erreur inattendue pendant l'analyse : {exc}")
         return
 
-    if analysis.error:
-        st.error(analysis.error)
     used = analysis.chosen.name if analysis.chosen and analysis.chosen.name in versions else (forced or choice)
+    # modèle enregistré qui ne lit aucun article : encart « nouvelle version » à la place du message d'erreur
+    unread = bool(analysis.error) and analysis.chosen is not None and not analysis.chosen.items and used in templates
+    if analysis.error and not unread:
+        st.error(analysis.error)
     if len(versions) > 1 and not analysis.error:
         st.caption(f"📑 Facture lue avec la version **{version_caption(templates[used], current=used == choice)}** du modèle"
                    + (" (choisie automatiquement)." if not forced else "."))
@@ -219,12 +270,20 @@ def render_convert(choice: str, data: AppData) -> None:
     if forced_checks and not analysis.error:  # modèle enregistré en forçant un contrôle : rappelé à chaque usage
         st.warning("⚠️ Ce modèle a été enregistré en **forçant** des contrôles de l'assistant. Vérifiez ces points sur "
                    "cette facture :\n\n" + "\n".join(f"- {f}" for f in forced_checks))
-    if choice != AUTO:  # contrôle de sécurité : même analyse, détection automatique comprise
-        _render_model_check(check_model(used, templates, analysis), templates)
-    if used in templates:
-        st.button("✏️ Modifier ce modèle avec cette facture", key="edit-model", on_click=_edit_model,
-                  args=(used, pdf.name, pdf.data),
-                  help="Ouvre l'assistant : colonnes, n° de TVA, tailles… avec les contrôles avant enregistrement.")
+    # contrôle de sécurité : même analyse, détection automatique comprise
+    check = check_model(used, templates, analysis) if choice != AUTO else None
+    if unread:  # le contrôle du modèle y figure parmi les autres pistes
+        _render_unread(used, pdf, templates, bool(forced) and len(versions) > 1, check)
+    else:
+        if check is not None:
+            _render_model_check(check, templates)
+        if used in templates:  # un seul bouton « nouvelle version » : rappel si la lecture est douteuse, discret sinon
+            doubts = [] if analysis.error else reading_doubts(analysis, templates.get(read_with))
+            if doubts:
+                _render_doubts(doubts, used, pdf, templates)
+            else:
+                _, c_edit = st.columns([3, 2])
+                _edit_button(used, pdf, templates, EDIT_OK, where=c_edit)
     if ss.opt_debug:
         # bandeau « modèle utilisé » : réservé au mode debug (création et modification : l'assistant)
         render_supplier_section(analysis, templates)
@@ -300,6 +359,12 @@ def render_convert(choice: str, data: AppData) -> None:
         st.success(f"🔢 Total d'unités rapproché : {units} lues = {declared} annoncées par la facture.")
     else:
         st.error(f"🔢 Écart de quantité : {units} unités lues, la facture en annonce {declared}. Vérifiez les lignes.")
+
+    merged = merged_colors(products)
+    if merged:  # effet voulu des couleurs regroupées : signalé pour qu'il ne surprenne pas
+        st.info("🎨 **Couleurs regroupées** (écrites pareil dans le titre, donc même produit) : "
+                + " · ".join(f"{', '.join(reads)} → **{color}**" for color, reads in merged.items())
+                + ". Réglage : Paramètres Shopify → Données métier → ✂️ Mots du titre → 🎨 Couleurs.")
 
     _render_type_breakdown(type_breakdown(products, data.rules.get("product_types", [])), units)
 

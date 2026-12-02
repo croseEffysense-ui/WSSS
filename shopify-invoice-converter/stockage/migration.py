@@ -261,12 +261,18 @@ def guide_rows() -> Rows:
         [T_COLLECTIONS, "Liste fermée des collections Shopify autorisées en tags.", c(T_COLLECTIONS),
          "Une collection par ligne, orthographe exacte de Shopify. Types de produits et Marques n'acceptent que ces noms.",
          "Skateboards"],
-        [T_COLORS, "Couleurs reconnues dans la désignation : retirées du nom et placées en fin de titre.", c(T_COLORS),
-         "Une couleur ou une expression par ligne.", "Black Dirty Wash"],
+        [T_COLORS, "Couleurs reconnues dans la désignation : retirées du nom et placées en fin de titre, avec leur "
+         "étiquette dans les Tags.", c(T_COLORS),
+         "Une couleur du titre par ligne (mot ou expression). Aussi écrite sur les factures : autres écritures de cette "
+         "couleur, séparées par « ; », toutes écrites comme la Couleur dans le titre (même produit). Étiquette boutique : "
+         "tag ajouté au produit (vide = la Couleur), de préférence choisi parmi les Étiquettes couleur de l'onglet Réglages.",
+         "Grey | Gray ; Gris ; GRY | Gris"],
         [T_SETTINGS, "Réglages généraux de la reconnaissance.", c(T_SETTINGS),
          "Une ligne par réglage ; ne changez pas la colonne Réglage. Mots retirés des titres : séparés par « ; ». Types à "
          "tailles numériques : codes de Variantes. Nos identifiants : n° de TVA et domaine de Wall Street, jamais pris pour "
-         "ceux d'un fournisseur. Un réglage supprimé reprend sa valeur par défaut.",
+         "ceux d'un fournisseur. Étiquettes couleur : noms proposés dans la colonne Étiquette boutique de l'onglet "
+         "Couleurs, séparés par « ; ». Étiquette couleur dans les Tags : oui ou non. Un réglage supprimé reprend sa "
+         "valeur par défaut.",
          "Mots retirés des titres | (EU) ; (UK) ; ADULT"],
         [T_FORMATS, "Un modèle par fournisseur et par version : comment lire sa facture.", c(T_FORMATS),
          "Modifiez de préférence dans l'application (🚚 Fournisseurs). Une ligne par version (même Fournisseur, Version 2, "
