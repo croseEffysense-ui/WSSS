@@ -71,7 +71,7 @@ def test_proposal_reads_the_same_lines_as_the_saved_model(name):
     assert proposal.options["reference"]["lines"] == len(a.items)
     r = quality_report(proposal.analysis, printed_total=proposal.evaluation.total.value, match=proposal.match,
                        name=templates[a.chosen.name].get("supplier", a.chosen.name), own=OWN, templates=templates, replacing=True)
-    assert r.can_save, r.text()
+    assert r.reads_well, r.text()
 
 
 def _rename_headers(a):
@@ -103,9 +103,9 @@ def test_unknown_header_labels_are_deduced_from_values_or_blocked(name):
     if name in UNKNOWN_LABELS_OK:
         assert _same_lines(items, saved, proposal.mapping, gross=False) and proposal.method == METHOD_VALUES, proposal.mapping
     elif not _same_lines(items, saved, proposal.mapping, gross=False):
-        # jamais un modèle faux en silence : ce qui n'est pas reconnu est bloqué par les contrôles
+        # jamais un modèle faux en silence : ce qui n'est pas reconnu est signalé par les contrôles
         r = quality_report(proposal.analysis, match=proposal.match, name=name, own=OWN) if proposal.analysis else None
-        assert proposal.problem or (r is not None and not r.can_save)
+        assert proposal.problem or (r is not None and not r.reads_well)
 
 
 # ----------------------------- Cas synthétiques -----------------------------

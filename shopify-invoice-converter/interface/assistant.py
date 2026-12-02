@@ -24,9 +24,9 @@ from converter.models import items_to_df
 from converter.normalizer import color_reads
 from converter.page_image import ColumnBox, render_page
 from converter.quality import (
-    ACTION_FORCE, ACTION_HEADER, ACTION_NAME, ACTION_NOT_ARTICLE, ACTION_SUPPLIER, ACTION_TABLE, ACTION_TOTAL, ACTION_UNITS,
-    MIN_JUSTIFICATION, PRINTED_DATA_WARNINGS, STATUS_BLOCKING, QualityReport, column_doubts, fees, forced_entry,
-    not_article_label, orphan_lines, quality_report,
+    ACTION_HEADER, ACTION_NAME, ACTION_NOT_ARTICLE, ACTION_SUPPLIER, ACTION_TABLE, ACTION_TOTAL, ACTION_UNITS,
+    PREREQUISITE_KEYS, PRINTED_DATA_WARNINGS, STATUS_SERIOUS, QualityReport, column_doubts, fees, not_article_label,
+    orphan_lines, quality_report, saved_match,
 )
 from converter.sizes import (
     DOC_SIZES, SIZE_PATTERNS, SIZE_SYSTEMS, chart_names, charts_from_doc, preview_sizes, size_pattern_label, suggest_size_pattern,
@@ -233,7 +233,7 @@ def _step_pdf(w: dict, profiles: dict, templates: dict, on_use: Callable[[str, O
     if up is not None:
         w["pdf"] = WizardPdf(up.name, up.getvalue())
         for key in ("fields", "columns", "vat", "vat_other", "name", "total", "sizes", "chart", "mode", "version_label", "extra",
-                    "size_pattern", "not_articles", "units_fix", "total_fix", "force", "single_word"):
+                    "size_pattern", "not_articles", "units_fix", "total_fix", "extra_checks", "single_word"):
             w.pop(key, None)
     pdf: Optional[WizardPdf] = w.get("pdf")
     if pdf is None:
@@ -447,7 +447,7 @@ def _report(w: dict, proposal: Proposal, ev: Evaluation, templates: dict, printe
 def _show_report(report: QualityReport) -> None:
     for c in report.checks:
         text = f"{c.icon} **{c.label}** — {c.detail}" if c.detail else f"{c.icon} **{c.label}**"
-        (st.error if c.status == STATUS_BLOCKING else st.markdown)(text)
+        (st.warning if c.status == STATUS_SERIOUS else st.markdown)(text)
 
 
 def _mark_not_article(w: dict, label: str) -> None:
@@ -482,7 +482,7 @@ def _not_article_candidates(check_key: str, ev: Evaluation) -> list[tuple[str, s
 
 
 def _resolve(w: dict, report: QualityReport, ev: Evaluation) -> None:
-    """Aucune impasse : sous chaque contrôle bloquant, ce que l'utilisateur peut faire pour le lever."""
+    """Sous chaque contrôle grave, ce que l'utilisateur peut faire pour améliorer la lecture (jamais obligatoire)."""
     marked = w.get("not_articles", [])
     if marked:
         st.markdown("**Lignes marquées « pas un article »** (ajoutées aux lignes ignorées du modèle) :")
@@ -493,12 +493,12 @@ def _resolve(w: dict, report: QualityReport, ev: Evaluation) -> None:
     if w.get("units_fix") is not None:
         st.caption(f"✍️ Total d'unités annoncé corrigé à la main : {w['units_fix']}.")
         st.button("Annuler la correction des unités", key="wiz-units-unfix", on_click=_set_units_fix, args=(w, None))
-    if not report.blocking:
+    if not report.serious:
         return
-    st.markdown("**🛠️ Pour débloquer l'enregistrement :**")
-    for c in report.blocking:
+    st.markdown("**💡 Pour améliorer la lecture (facultatif) :**")
+    for c in report.serious:
         with st.container(border=True):
-            st.markdown(f"⛔ **{c.label}** — {c.detail}")
+            st.markdown(f"{c.icon} **{c.label}** — {c.detail}")
             acts = c.actions
             if ACTION_NOT_ARTICLE in acts:
                 for n, (shown, label) in enumerate(_not_article_candidates(c.key, ev)):
@@ -520,8 +520,6 @@ def _resolve(w: dict, report: QualityReport, ev: Evaluation) -> None:
                 st.button("Revoir le n° de TVA (écran 2)", key=f"wiz-goto2-{c.key}", on_click=_go, args=(2,))
             if ACTION_NAME in acts:
                 st.caption("Changez le nom (écran 2), ou choisissez « nouvelle version » ou « correction » à l'écran 6.")
-            if ACTION_FORCE in acts:
-                st.caption("En dernier recours : enregistrement forcé à l'écran 6, avec une justification écrite et tracée.")
 
 
 def _step_check(w: dict, proposal: Proposal, ev: Evaluation, templates: dict, mapping: dict, options: dict) -> QualityReport:
@@ -549,11 +547,11 @@ def _step_check(w: dict, proposal: Proposal, ev: Evaluation, templates: dict, ma
         oev = _evaluate_other(other.data, _json(mapping), _json(options), _match(w, proposal))
         orep = quality_report(oev.analysis, printed_total=oev.total.value if oev.total else None, match=_match(w, proposal),
                               name=str(w.get("name", "")), own=own_identifiers(), templates=templates, replacing=True)
-        blocking = [c for c in orep.blocking if c.key != "name"]
-        with st.expander(f"{'⛔' if blocking else '✅'} {other.name} : {len(oev.items)} article(s)", expanded=bool(blocking)):
+        serious = [c for c in orep.serious if c.key != "name"]
+        with st.expander(f"{'⚠️' if serious else '✅'} {other.name} : {len(oev.items)} article(s)", expanded=bool(serious)):
             _show_report(QualityReport([c for c in orep.checks if c.key != "name"]))
-        report.checks.extend(type(c)(f"extra-{c.key}", f"{other.name} · {c.label}", c.status, c.detail) for c in blocking)
-    w["extra_blocking"] = [c for c in report.checks if c.key.startswith("extra-")]
+        report.checks.extend(type(c)(f"extra-{c.key}", f"{other.name} · {c.label}", c.status, c.detail) for c in serious)
+    w["extra_checks"] = [c for c in report.checks if c.key.startswith("extra-")]
     return report
 
 
@@ -594,26 +592,26 @@ def _step_save(w: dict, proposal: Proposal, ev: Evaluation, templates: dict, map
                              format_func=lambda k: families.get(k, k), key="wiz-type",
                              help="Ex. « Shoes » pour un fournisseur de chaussures.")
     w["vendor"], w["type"] = vendor, dtype
-    # contrôles recalculés ici (nom, remplacement confirmé) + blocages des factures supplémentaires de l'écran 5
+    # contrôles recalculés ici (nom, remplacement confirmé) + points graves des factures supplémentaires de l'écran 5
     printed = w.get("printed", ev.total.value if ev.total else None) if "printed" in w else (ev.total.value if ev.total else None)
     report = _report(w, proposal, ev, templates, printed)
-    report.checks.extend(w.get("extra_blocking", []))
-    blocking = report.blocking
-    forced: list[str] = []
-    if blocking:
-        st.error("Enregistrement bloqué par ces contrôles. Chacun propose une solution à l'écran 5 (« Pour débloquer ») :\n\n" +
-                 "\n".join(f"- {c.label} — {c.detail}" for c in blocking))
-        forced = _force(w, report)
+    report.checks.extend(w.get("extra_checks", []))
+    # contrôles : information seulement ; seuls les prérequis techniques (nom, colonnes) empêchent l'enregistrement
+    missing = [c.detail for c in report.prerequisites] + validate_table("modèle", mapping)
+    to_check = [c for c in report.serious + report.warnings if c.key not in PREREQUISITE_KEYS]
+    if to_check:
+        st.info(f"**{len(to_check)} point(s) à vérifier** (détail à l'écran 5) : "
+                + " · ".join(f"{c.label} — {c.detail}" for c in to_check)
+                + "\n\nVous pouvez enregistrer quand même et améliorer le modèle plus tard avec « ✏️ Modifier ce modèle ».")
     else:
-        st.success("Tous les contrôles bloquants sont passés." + (f" {len(report.warnings)} avertissement(s) à l'écran 5." if report.warnings else ""))
+        st.success("Tous les contrôles sont au vert.")
+    if missing:
+        st.info("Avant d'enregistrer :\n\n" + "\n".join(f"- {m}" for m in missing))
     printed_label = w.get("printed_label", ev.total.label if ev.total else "")
     saved_options = {**options, **({"total_label": printed_label} if printed_label else {}),
                      "reference": {"lines": len(ev.items), "units": sum(i.qty for i in ev.items),
                                    **({"total": ev.total.value} if ev.total else {})}}
-    if forced:
-        saved_options["forced_checks"] = forced
-    if st.button("💾 Enregistrer le modèle" + (" malgré les contrôles forcés" if forced else ""), type="primary",
-                 disabled=bool(blocking) and not forced):
+    if st.button("💾 Enregistrer le modèle", type="primary", disabled=bool(missing)):
         try:
             doc = load_json(DOC_FORMATS)
             sizes = "" if w.get("sizes", FR_SIZES) == FR_SIZES else w["sizes"]
@@ -627,50 +625,33 @@ def _step_save(w: dict, proposal: Proposal, ev: Evaluation, templates: dict, map
                 version, label, created = None, "", today
             notes = _notes(doc, name, version) if existing else "Créé avec l'assistant"
             kept = [n for n in notes.split("\n") if not n.startswith(TRACE_MARKS)]
-            notes = "\n".join([*_trace_lines(w, ev, forced, today), *kept])
+            notes = "\n".join([*_trace_lines(w, ev, today), *kept])
+            # n° de TVA de Wall Street ou d'un autre fournisseur : signalé à l'écran 5, jamais enregistré
+            match = saved_match(_match(w, proposal), name=str(w.get("name", "")).strip(), own=own_identifiers(),
+                                templates=templates, replacing=bool(existing))
             save_json(DOC_FORMATS, upsert_template(
-                doc, name, mapping, _match(w, proposal), notes=notes,
+                doc, name, mapping, match, notes=notes,
                 size_system=sizes, size_chart=chart, default_vendor=vendor, default_type="" if dtype == NONE else dtype,
                 options=saved_options, version=version, version_label=label, created=created,
             ))
         except (OSError, ValueError, StorageError) as exc:
             st.error(f"Enregistrement impossible : {exc}")
             return report
-        log.info("Modèle « %s » (version %s) enregistré par l'assistant (%d articles lus sur la facture exemple)%s",
-                 name, version or 1, len(ev.items), f" — FORCÉ : {' | '.join(forced)}" if forced else "")
+        log.info("Modèle « %s » (version %s) enregistré par l'assistant (%d articles lus sur la facture exemple, "
+                 "%d point(s) à vérifier)", name, version or 1, len(ev.items), len(to_check))
         w["saved"], w["saved_version"] = name, version or 1
         st.rerun()
     return report
 
 
-TRACE_MARKS = ("⚠️ FORCÉ", "✍️ ")  # lignes de notes propres à une version : jamais reprises par la version suivante
+# lignes de notes propres à une version : jamais reprises par la version suivante (« ⚠️ FORCÉ » : ancien forçage
+# supprimé, ces lignes restent dans les notes de leur version)
+TRACE_MARKS = ("⚠️ FORCÉ", "✍️ ")
 
 
-def _force(w: dict, report: QualityReport) -> list[str]:
-    """Dernier recours : forçage explicite. Chaque contrôle coché, une justification écrite (MIN_JUSTIFICATION caractères
-    au moins) et un prénom ; renvoie les traces à enregistrer (vide tant que ce n'est pas complet)."""
-    if not report.can_force:
-        st.caption("Ces contrôles ne peuvent pas être forcés (n° de TVA, nom du modèle ou aucun article lu) : "
-                   "corrigez-les aux écrans précédents.")
-        return []
-    with st.expander("⚠️ Dernier recours : enregistrer malgré ces contrôles (forçage)"):
-        st.warning("Le modèle sera marqué « forcé » : la raison sera écrite dans ses notes et rappelée à chaque facture "
-                   "lue avec ce modèle. À n'utiliser que si la facture elle-même est fausse ou inhabituelle.")
-        picks = [c for c in report.blocking if st.checkbox(f"Je force « {c.label} » — {c.detail}", key=f"wiz-force-{c.key}")]
-        why = st.text_area("Pourquoi ce contrôle est-il faux sur cette facture ? (obligatoire)", key="wiz-force-why",
-                           placeholder="ex. la facture annonce 50 unités mais 2 paires ont été annulées à la main")
-        who = st.text_input("Votre prénom (obligatoire)", key="wiz-force-who")
-        if len(picks) < len(report.blocking) or len(why.strip()) < MIN_JUSTIFICATION or not who.strip():
-            st.caption(f"Pour forcer : cochez chaque contrôle, écrivez au moins {MIN_JUSTIFICATION} caractères d'explication "
-                       "et votre prénom.")
-            return []
-        today = date.today().isoformat()
-        return [forced_entry(c, why, who, today) for c in picks]
-
-
-def _trace_lines(w: dict, ev: Evaluation, forced: list[str], today: str) -> list[str]:
-    """Lignes de notes qui tracent les corrections manuelles et les forçages de cette version."""
-    out = [f"⚠️ FORCÉ le {today} : {f}" for f in forced]
+def _trace_lines(w: dict, ev: Evaluation, today: str) -> list[str]:
+    """Lignes de notes qui tracent les corrections manuelles de cette version."""
+    out: list[str] = []
     if w.get("units_fix") is not None:
         out.append(f"✍️ Total d'unités annoncé corrigé à la main le {today} : lu {ev.analysis.declared_units}, "
                    f"corrigé en {w['units_fix']}")

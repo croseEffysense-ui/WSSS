@@ -83,5 +83,5 @@ def test_anonymized_obey_invoice_is_proposed_and_read_completely():
     assert len({(i.sku, i.color, i.size) for i in items}) == 19  # deux coloris du même style restent distincts
     assert sum(1 for i in items if i.public_price) == 19  # « MSRP: » lu sur chaque article
     r = quality_report(proposal.analysis, printed_total=782.40, name="Obey", own=OWN)
-    assert r.can_save, r.text()
-    assert r.get("printed").status == "warning"  # « S/ML/XL » : à vérifier, sans bloquer l'enregistrement
+    assert r.reads_well, r.text()
+    assert r.get("printed").status == "warning"  # « S/ML/XL » : à vérifier, simple avertissement

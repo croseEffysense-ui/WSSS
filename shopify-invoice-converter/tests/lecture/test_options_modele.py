@@ -200,5 +200,5 @@ def test_quality_uses_units_label():
     from aides import _analysis, _item
 
     a = _analysis([_item("AB-1", 2, 10.0)], text="FR58085480069\nNombre de paires : 2\nTotal units: 9")
-    assert quality_report(a, name="N").get("units").status == "blocking"  # libellé courant : 9 annoncées
+    assert quality_report(a, name="N").get("units").status == "serious"  # libellé courant : 9 annoncées
     assert quality_report(a, name="N", units_label="Nombre de paires").get("units").status == "ok"

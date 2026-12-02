@@ -1,8 +1,9 @@
 """Contrôles de qualité d'un modèle de facture avant son enregistrement (assistant « Créer un nouveau modèle »).
 
 Chaque contrôle compare ce que le modèle a lu à ce que la facture imprime : total HT, total d'unités, pages,
-lignes oubliées, arithmétique des lignes, n° de TVA du fournisseur. Statut : ✅ ok, ⚠️ avertissement (on peut
-enregistrer) ou ⛔ bloquant (il faut corriger d'abord). Les seuils sont des constantes nommées ci-dessous.
+lignes oubliées, arithmétique des lignes, n° de TVA du fournisseur. Statut : ✅ ok, ⚠️ avertissement ou ⚠️ grave
+(la lecture est sans doute fausse : conseils pour l'améliorer). Aucun contrôle n'empêche l'enregistrement, sauf les
+prérequis techniques (PREREQUISITE_KEYS). Les seuils sont des constantes nommées ci-dessous.
 Module sans Streamlit : testable isolément.
 """
 from __future__ import annotations
@@ -18,8 +19,11 @@ from .models import LineItem
 from .normalizer import unknown_colors
 from .table_parser import BARCODE_RE, ROLE_FOOTER, ROLE_IGNORED, ROLE_ITEM, ROLE_OUTSIDE, parse_amount
 
-STATUS_OK, STATUS_WARNING, STATUS_BLOCKING = "ok", "warning", "blocking"
-STATUS_ICONS = {STATUS_OK: "✅", STATUS_WARNING: "⚠️", STATUS_BLOCKING: "⛔"}
+STATUS_OK, STATUS_WARNING, STATUS_SERIOUS = "ok", "warning", "serious"
+STATUS_ICONS = {STATUS_OK: "✅", STATUS_WARNING: "⚠️", STATUS_SERIOUS: "⚠️"}  # deux niveaux à l'écran : ok / attention
+# Prérequis techniques de l'enregistrement : nom vide, ou nom d'un fournisseur existant sans « nouvelle version » /
+# « correction » (le modèle irait sur la carte d'un autre fournisseur). Les autres contrôles informent seulement.
+PREREQUISITE_KEYS = ("name",)
 
 MIN_CLEAN_RATIO = 0.95  # part minimale de lignes sans alerte
 MIN_ARITHMETIC_RATIO = 0.95  # part minimale de lignes où Qté × PU Net ≈ Total
@@ -65,7 +69,7 @@ class Fee:
     page: int = 0
 
 
-# Actions de résolution proposées par l'assistant pour un contrôle bloquant (aucune impasse : voir resolution_actions)
+# Conseils proposés par l'assistant pour améliorer la lecture d'un contrôle grave (voir resolution_actions)
 ACTION_NOT_ARTICLE = "not_article"  # marquer une ligne « pas un article » (ajoutée aux lignes ignorées du modèle)
 ACTION_UNITS = "fix_units"  # corriger le total d'unités annoncé lu sur la facture
 ACTION_TOTAL = "fix_total"  # choisir ou saisir le total HT imprimé
@@ -73,12 +77,6 @@ ACTION_TABLE = "check_table"  # revoir les colonnes (écran 3)
 ACTION_HEADER = "change_header"  # choisir un autre en-tête de tableau (écran 3)
 ACTION_SUPPLIER = "fix_supplier"  # revoir le n° de TVA (écran 2)
 ACTION_NAME = "fix_name"  # changer le nom, ou choisir nouvelle version / correction (écrans 2 et 6)
-ACTION_FORCE = "force"  # dernier recours : enregistrer malgré le contrôle, justification écrite et tracée
-
-# Forçage : jamais pour l'identité du fournisseur (n° de TVA, nom) ni pour une lecture vide ; sinon possible,
-# justifié par écrit (MIN_JUSTIFICATION caractères au moins), tracé dans le modèle (forced_checks, notes) et rappelé à l'usage
-FORCEABLE = ("units", "total", "orphans", "clean", "arithmetic", "pages", "qty", "descriptions")
-MIN_JUSTIFICATION = 20
 
 
 @dataclass(frozen=True)
@@ -93,13 +91,9 @@ class Check:
         return STATUS_ICONS[self.status]
 
     @property
-    def forceable(self) -> bool:
-        return self.key in FORCEABLE or self.key.startswith("extra-")
-
-    @property
     def actions(self) -> tuple[str, ...]:
-        """Actions de résolution à proposer (vide si le contrôle n'est pas bloquant)."""
-        return resolution_actions(self) if self.status == STATUS_BLOCKING else ()
+        """Conseils à proposer pour améliorer la lecture (vide si le contrôle n'est pas grave)."""
+        return resolution_actions(self) if self.status == STATUS_SERIOUS else ()
 
 
 @dataclass
@@ -107,24 +101,30 @@ class QualityReport:
     checks: list[Check] = field(default_factory=list)
 
     @property
-    def blocking(self) -> list[Check]:
-        return [c for c in self.checks if c.status == STATUS_BLOCKING]
+    def serious(self) -> list[Check]:
+        return [c for c in self.checks if c.status == STATUS_SERIOUS]
 
     @property
     def warnings(self) -> list[Check]:
         return [c for c in self.checks if c.status == STATUS_WARNING]
 
     @property
+    def prerequisites(self) -> list[Check]:
+        """Prérequis techniques manquants : seuls à empêcher l'enregistrement."""
+        return [c for c in self.serious if c.key in PREREQUISITE_KEYS]
+
+    @property
     def can_save(self) -> bool:
-        return not self.blocking
+        """Enregistrement possible : prérequis techniques remplis, même si la lecture est approximative."""
+        return not self.prerequisites
+
+    @property
+    def reads_well(self) -> bool:
+        """Aucun contrôle grave : le modèle lit correctement la facture."""
+        return not self.serious
 
     def get(self, key: str) -> Optional[Check]:
         return next((c for c in self.checks if c.key == key), None)
-
-    @property
-    def can_force(self) -> bool:
-        """Enregistrement forcé possible : il reste des contrôles bloquants, tous forçables."""
-        return bool(self.blocking) and all(c.forceable for c in self.blocking)
 
     def text(self) -> str:
         """Rapport lisible (pour le dossier de diagnostic et les tests)."""
@@ -292,9 +292,8 @@ _ACTIONS: dict[str, tuple[str, ...]] = {
 
 
 def resolution_actions(check: Check) -> tuple[str, ...]:
-    """Ce que l'utilisateur peut faire pour lever un contrôle bloquant ; le forçage en dernier, s'il est permis."""
-    actions = _ACTIONS.get(check.key, (ACTION_TABLE,))
-    return (*actions, ACTION_FORCE) if check.forceable else actions
+    """Ce que l'utilisateur peut faire pour améliorer un contrôle grave (jamais obligatoire)."""
+    return _ACTIONS.get(check.key, (ACTION_TABLE,))
 
 
 def orphan_lines(a: Analysis) -> list:
@@ -317,27 +316,19 @@ def not_article_label(text: str, article_texts: Iterable[str] = ()) -> str:
     return str(text).strip()
 
 
-# Contrôles bloquants qui trahissent une mauvaise lecture par le modèle (écran d'analyse) ; hors total HT (à confirmer
+# Contrôles graves qui trahissent une mauvaise lecture par le modèle (écran d'analyse) ; hors total HT (à confirmer
 # dans l'assistant), n° de TVA et nom (propres à l'enregistrement)
 READING_KEYS = ("units", "orphans", "pages", "clean", "arithmetic", "qty", "descriptions")
 
 
 def reading_doubts(analysis: Analysis, template: Optional[dict] = None) -> list[Check]:
-    """Contrôles bloquants d'une facture lue avec un modèle enregistré : le modèle la lit sans doute mal.
+    """Contrôles graves d'une facture lue avec un modèle enregistré : le modèle la lit sans doute mal (informe seulement).
 
-    Les contrôles forcés à l'enregistrement du modèle (option forced_checks) sont ignorés : ils ont leur propre rappel.
+    L'ancienne option forced_checks (forçage supprimé) est ignorée : les doutes sont signalés comme pour tout modèle.
     """
     template = template or {}
-    forced = [str(f) for f in template.get("forced_checks") or []]
     report = quality_report(analysis, units_label=str(template.get("units_label") or ""))
-    return [c for c in report.blocking if c.key in READING_KEYS and not any(f.startswith(f"{c.label} (") for f in forced)]
-
-
-def forced_entry(check: Check, justification: str, author: str, day: str) -> str:
-    """Trace d'un contrôle forcé, gardée dans le modèle (option forced_checks et notes) : « Unités (104 lues, 52 annoncées)
-    — justification — par Marie, le 2026-11-30 »."""
-    text = f"{check.label} ({check.detail}) — {' '.join(justification.split())} — par {' '.join(author.split())}, le {day}"
-    return text.replace(";", ",")  # « ; » sépare les éléments d'une liste dans le Google Sheet
+    return [c for c in report.serious if c.key in READING_KEYS]
 
 
 def _ratio(n: int, total: int) -> str:
@@ -358,7 +349,7 @@ def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str 
                   declared_units: Optional[int] = None) -> list[Check]:
     items, checks = a.items, []
     n = len(items)
-    checks.append(Check("items", "Articles lus", STATUS_OK if n else STATUS_BLOCKING, f"{n} ligne(s)" if n else "aucun article lu"))
+    checks.append(Check("items", "Articles lus", STATUS_OK if n else STATUS_SERIOUS, f"{n} ligne(s)" if n else "aucun article lu"))
     if not n:
         return checks
 
@@ -371,11 +362,11 @@ def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str 
     if printed_total is None:
         checks.append(Check("total", "Total HT", STATUS_WARNING, f"contrôle impossible : aucun total imprimé choisi ; lignes = {computed:.2f} €{fee_txt}"))
     elif missing:
-        checks.append(Check("total", "Total HT", STATUS_BLOCKING, f"{missing} ligne(s) sans total ni prix : impossible de comparer au total imprimé"))
+        checks.append(Check("total", "Total HT", STATUS_SERIOUS, f"{missing} ligne(s) sans total ni prix : impossible de comparer au total imprimé"))
     else:
         ok = amounts_close(computed, printed_total, TOTAL_ABS_TOL, TOTAL_REL_TOL)
         checks.append(Check(
-            "total", "Total HT", STATUS_OK if ok else STATUS_BLOCKING,
+            "total", "Total HT", STATUS_OK if ok else STATUS_SERIOUS,
             f"lignes = {computed:.2f} €{fee_txt}, facture = {printed_total:.2f} €" + ("" if ok else f" (écart {computed - printed_total:+.2f} €)"),
         ))
 
@@ -389,7 +380,7 @@ def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str 
         checks.append(Check("units", "Unités", STATUS_WARNING, f"{units} lues ; total d'unités non imprimé : non vérifiable"))
     else:
         fixed = f" (corrigé à la main : la lecture de la facture donnait {read if read is not None else 'aucun total'})"             if declared_units is not None and read != declared_units else ""
-        checks.append(Check("units", "Unités", STATUS_OK if units == declared else STATUS_BLOCKING,
+        checks.append(Check("units", "Unités", STATUS_OK if units == declared else STATUS_SERIOUS,
                             f"{units} lues, {declared} annoncées{fixed}"))
 
     # lignes de regroupement (sous-totaux d'un modèle) : ignorées, leurs sommes servent de contrôle supplémentaire
@@ -403,13 +394,13 @@ def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str 
 
     # quantités entières et positives
     bad_qty = [i.sku for i in items if i.qty <= 0 or any(w.startswith("Quantité non entière") for w in i.warnings)]
-    checks.append(Check("qty", "Quantités", STATUS_BLOCKING if bad_qty else STATUS_OK,
+    checks.append(Check("qty", "Quantités", STATUS_SERIOUS if bad_qty else STATUS_OK,
                         f"nulle ou non entière : {', '.join(bad_qty[:5])}" if bad_qty else "toutes entières et positives"))
 
     # lignes sans alerte (une alerte sur ce qui est IMPRIMÉ, ex. taille ambiguë, n'est pas une erreur de lecture du modèle)
     reading = lambda i: [w for w in i.warnings if not w.startswith(PRINTED_DATA_WARNINGS)]  # noqa: E731
     clean = sum(1 for i in items if not reading(i))
-    status = STATUS_OK if clean == n else STATUS_WARNING if clean >= MIN_CLEAN_RATIO * n else STATUS_BLOCKING
+    status = STATUS_OK if clean == n else STATUS_WARNING if clean >= MIN_CLEAN_RATIO * n else STATUS_SERIOUS
     checks.append(Check("clean", "Lignes sans alerte", status, _ratio(clean, n)))
     printed = [i.sku for i in items if len(reading(i)) < len(i.warnings)]
     if printed:
@@ -420,7 +411,7 @@ def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str 
     full = [i for i in items if i.qty and i.unit_price_net is not None and i.total is not None]
     good = sum(1 for i in full if amounts_close(i.qty * i.unit_price_net, i.total, LINE_ABS_TOL, LINE_REL_TOL))
     if full:
-        status = STATUS_OK if good == len(full) else STATUS_WARNING if good >= MIN_ARITHMETIC_RATIO * len(full) else STATUS_BLOCKING
+        status = STATUS_OK if good == len(full) else STATUS_WARNING if good >= MIN_ARITHMETIC_RATIO * len(full) else STATUS_SERIOUS
         checks.append(Check("arithmetic", "Qté × PU Net = Total", status, _ratio(good, len(full))))
     else:
         checks.append(Check("arithmetic", "Qté × PU Net = Total", STATUS_WARNING, "non vérifiable (prix ou total absents)"))
@@ -434,7 +425,7 @@ def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str 
                   and any(_article_like(lt.text) for lt in lines if lt.page == p and lt.role in (ROLE_IGNORED, ROLE_OUTSIDE))]
         after = [p for p in range(item_pages[-1] + 1, len(a.pages) + 1)
                  if sum(1 for lt in lines if lt.page == p and _article_like(lt.text)) >= 3]
-        status = STATUS_BLOCKING if missed else STATUS_WARNING if after else STATUS_OK
+        status = STATUS_SERIOUS if missed else STATUS_WARNING if after else STATUS_OK
         detail = f"articles lus sur {len(item_pages)} page(s) sur {len(a.pages)}"
         if missed:
             detail += f" ; page(s) {', '.join(map(str, missed))} : tableau non lu"
@@ -443,14 +434,14 @@ def _table_checks(a: Analysis, printed_total: Optional[float], units_label: str 
         checks.append(Check("pages", "Pages lues", status, detail))
     orphans = orphan_lines(a)  # après la fin du tableau (pied, sinon dernière ligne de frais) : jamais des lignes oubliées
     checks.append(Check(
-        "orphans", "Lignes oubliées dans le tableau", STATUS_BLOCKING if orphans else STATUS_OK,
+        "orphans", "Lignes oubliées dans le tableau", STATUS_SERIOUS if orphans else STATUS_OK,
         "; ".join(f"p{lt.page} « {lt.text[:60]} »" for lt in orphans[:5]) if orphans else "aucune",
     ))
 
     # avertissements de confort
     short = [i.sku for i in items if len((i.description or "").strip()) < MIN_DESCRIPTION_CHARS]
     if short and len(short) == n:  # aucune désignation lue : la colonne « Nom du produit » manque (jamais un modèle faux en silence)
-        checks.append(Check("descriptions", "Désignations", STATUS_BLOCKING,
+        checks.append(Check("descriptions", "Désignations", STATUS_SERIOUS,
                             "aucun nom de produit lu : indiquez la colonne « Nom du produit » à l'écran 3"))
     elif short:
         checks.append(Check("descriptions", "Désignations", STATUS_WARNING, f"vides ou très courtes : {', '.join(dict.fromkeys(short[:5]))}"))
@@ -537,28 +528,50 @@ def _overflow_checks(a: Analysis, mapping: Optional[dict[str, str]], colors: Opt
             for label, reason in doubts.items()]
 
 
+def _others(templates: dict[str, dict], name: str, replacing: bool) -> dict[str, dict]:
+    """Modèles des autres fournisseurs : en remplacement ou nouvelle version, les versions du même fournisseur ne sont
+    pas des conflits (même nom, même n° de TVA)."""
+    return {n: t for n, t in templates.items()
+            if not (replacing and str(t.get("supplier", n)).strip().lower() == name.strip().lower())}
+
+
+def _vat_clash(match: str, others: dict[str, dict]) -> Optional[str]:
+    """Nom du modèle d'un autre fournisseur qui utilise déjà ce n° de TVA ; None sinon."""
+    return next((n for n, t in others.items() if t.get("match") and squash(t["match"]) == squash(match)), None)
+
+
+def saved_match(match: str, *, name: str = "", own: Iterable[str] = (), templates: Optional[dict[str, dict]] = None,
+                replacing: bool = False) -> str:
+    """N° de TVA à enregistrer dans le modèle : vide s'il est celui de Wall Street ou d'un autre fournisseur (il fausserait
+    la détection automatique de toutes les factures, ou de celles de l'autre fournisseur) ; sinon tel quel."""
+    match = match.strip()
+    if not match or is_own(match, list(own)) or _vat_clash(match, _others(templates or {}, name, replacing)):
+        return ""
+    return match
+
+
 def _supplier_checks(a: Analysis, match: str, name: str, own: Iterable[str], templates: dict[str, dict], replacing: bool) -> list[Check]:
     checks: list[Check] = []
-    # remplacement ou nouvelle version : les versions du même fournisseur ne sont pas des conflits (même nom, même n° de TVA)
-    others = {n: t for n, t in templates.items()
-              if not (replacing and str(t.get("supplier", n)).strip().lower() == name.strip().lower())}
+    others = _others(templates, name, replacing)
     match = match.strip()
     if not match:
         checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_WARNING,
                             "aucun : l'application ne pourra pas vérifier qu'un PDF vient bien de ce fournisseur"))
     elif is_own(match, own):
-        checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_BLOCKING,
-                            f"« {match} » : numéro de TVA Wall Street retrouvé, ce n'est pas celui du fournisseur"))
+        checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_SERIOUS,
+                            f"« {match} » : numéro de TVA Wall Street retrouvé, ce n'est pas celui du fournisseur "
+                            "(il ne sera pas enregistré)"))
     elif not supplier_in_text(match, a.text):
-        checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_BLOCKING, f"« {match} » ne figure pas dans ce PDF"))
+        checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_SERIOUS, f"« {match} » ne figure pas dans ce PDF"))
     else:
-        clash = next((n for n, t in others.items() if t.get("match") and squash(t["match"]) == squash(match)), None)
-        checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_BLOCKING if clash else STATUS_OK,
-                            f"« {match} » déjà utilisé par le modèle {clash}" if clash else f"« {match} » trouvé dans le PDF"))
+        clash = _vat_clash(match, others)
+        checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_SERIOUS if clash else STATUS_OK,
+                            f"« {match} » déjà utilisé par le modèle {clash} (il ne sera pas enregistré)" if clash
+                            else f"« {match} » trouvé dans le PDF"))
     if not name.strip():
-        checks.append(Check("name", "Nom du modèle", STATUS_BLOCKING, "nom du fournisseur requis"))
+        checks.append(Check("name", "Nom du modèle", STATUS_SERIOUS, "nom du fournisseur requis"))
     elif name.strip().lower() in {n.strip().lower() for n in others}:
-        checks.append(Check("name", "Nom du modèle", STATUS_BLOCKING, f"« {name.strip()} » existe déjà : à l'enregistrement, choisissez nouvelle version ou correction, ou changez le nom"))
+        checks.append(Check("name", "Nom du modèle", STATUS_SERIOUS, f"« {name.strip()} » existe déjà : à l'enregistrement, choisissez nouvelle version ou correction, ou changez le nom"))
     else:
         checks.append(Check("name", "Nom du modèle", STATUS_OK, name.strip()))
     return checks

@@ -41,7 +41,7 @@ def test_v2_reads_52_units_and_2820_euros_without_family_rows(invoice):
     assert lines_total == 2695.00 and [f.amount for f in fees(ev.analysis)] == [125.0]
     assert ev.total is not None and ev.total.value == 2820.00 and ev.total.label == "Subtotal (EUR)"
     report = quality_report(ev.analysis, printed_total=ev.total.value, match=VAT, name="VPM", own=OWN)
-    assert report.can_save, report.text()
+    assert report.reads_well, report.text()
     assert report.get("units").detail == "52 lues, 52 annoncées" and report.get("orphans").status == "ok"
 
 

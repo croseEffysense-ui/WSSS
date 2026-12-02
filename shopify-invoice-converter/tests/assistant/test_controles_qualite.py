@@ -1,11 +1,11 @@
-"""Contrôles de qualité avant enregistrement d'un modèle : totaux imprimés, frais, seuils bloquants / avertissements.
+"""Contrôles de qualité avant enregistrement d'un modèle : totaux imprimés, frais, contrôles graves / avertissements (informatifs, jamais bloquants).
 Analyses synthétiques (sans PDF), puis les vraies factures du dossier « Factures fournisseurs » si présent."""
 import pytest
 
 from converter.analysis import AUTO, analyze
 from converter.models import LineItem
 from converter.quality import (
-    KIND_HT, KIND_OTHER, KIND_TAX, KIND_TTC, STATUS_BLOCKING, STATUS_OK, STATUS_WARNING, PrintedTotal, best_total,
+    KIND_HT, KIND_OTHER, KIND_TAX, KIND_TTC, STATUS_SERIOUS, STATUS_OK, STATUS_WARNING, PrintedTotal, best_total,
     column_doubts, fees, printed_totals, quality_report, reading_doubts,
 )
 from converter.table_parser import ROLE_IGNORED, ROLE_ITEM, ROLE_OUTSIDE, LineTrace
@@ -52,17 +52,17 @@ def test_fees_from_dropped_lines_and_from_ignored_table_lines():
 
 
 # ----------------------------- Contrôles -----------------------------
-def test_clean_invoice_has_no_blocking_check():
+def test_clean_invoice_has_no_serious_check():
     items = [_item("AB-1", 2, 10.0), _item("AB-2", 1, 5.5)]
     a = _analysis(items, text="FR58085480069\nTotal units: 3")
     r = quality_report(a, printed_total=25.5, match="FR58085480069", name="Nouveau", own=OWN, templates={})
-    assert r.can_save, r.text()
+    assert r.reads_well and r.can_save, r.text()
     assert _status(r, "total") == _status(r, "units") == _status(r, "vat") == STATUS_OK
 
 
-def test_total_mismatch_blocks_and_missing_total_only_warns():
+def test_total_mismatch_is_serious_and_missing_total_only_warns():
     a = _analysis([_item("AB-1", 2, 10.0)])
-    assert _status(quality_report(a, printed_total=21.0, match="FR58085480069", name="N"), "total") == STATUS_BLOCKING
+    assert _status(quality_report(a, printed_total=21.0, match="FR58085480069", name="N"), "total") == STATUS_SERIOUS
     assert _status(quality_report(a, printed_total=20.02, match="FR58085480069", name="N"), "total") == STATUS_OK
     r = quality_report(a, match="FR58085480069", name="N")
     assert _status(r, "total") == STATUS_WARNING and "impossible" in r.get("total").detail
@@ -75,9 +75,9 @@ def test_fees_count_in_total_check():
     assert _status(r, "total") == STATUS_OK and "15.00 € de frais" in r.get("total").detail
 
 
-def test_units_mismatch_blocks():
+def test_units_mismatch_is_serious():
     a = _analysis([_item("AB-1", 2, 10.0)], text="FR58085480069 Total units: 3")
-    assert _status(quality_report(a, match="FR58085480069", name="N"), "units") == STATUS_BLOCKING
+    assert _status(quality_report(a, match="FR58085480069", name="N"), "units") == STATUS_SERIOUS
 
 
 def test_clean_ratio_thresholds():
@@ -85,14 +85,14 @@ def test_clean_ratio_thresholds():
     one = quality_report(_analysis([*ok, _item("AB-X", 1, 1.0, warnings=["!"])]), name="N")
     two = quality_report(_analysis([*ok[:18], _item("AB-X", 1, 1.0, warnings=["!"]), _item("AB-Y", 1, 1.0, warnings=["!"])]), name="N")
     assert _status(one, "clean") == STATUS_WARNING  # 19/20 = 95 % : avertissement
-    assert _status(two, "clean") == STATUS_BLOCKING  # 18/20 = 90 % : bloquant
+    assert _status(two, "clean") == STATUS_SERIOUS  # 18/20 = 90 % : grave
 
 
 def test_arithmetic_and_quantities():
     bad = [_item(f"AB-{n}", 2, 10.0, total=25.0) for n in range(3)]
-    assert _status(quality_report(_analysis(bad), name="N"), "arithmetic") == STATUS_BLOCKING
+    assert _status(quality_report(_analysis(bad), name="N"), "arithmetic") == STATUS_SERIOUS
     zero = quality_report(_analysis([_item("AB-1", 0, 10.0, total=0.0)]), name="N")
-    assert _status(zero, "qty") == STATUS_BLOCKING
+    assert _status(zero, "qty") == STATUS_SERIOUS
 
 
 def test_orphan_article_line_and_unread_page_block():
@@ -101,8 +101,8 @@ def test_orphan_article_line_and_unread_page_block():
              LineTrace(2, 100, "EF-3003 Cap 1 15,00 15,00", ROLE_OUTSIDE),
              LineTrace(3, 100, "AB-4 Tee 1 10,00 10,00", ROLE_ITEM)]
     r = quality_report(_analysis([_item("AB-1", 2, 10.0), _item("AB-4", 1, 10.0)], lines=lines, pages=3), name="N")
-    assert _status(r, "orphans") == STATUS_BLOCKING and "CD-2002" in r.get("orphans").detail
-    assert _status(r, "pages") == STATUS_BLOCKING and "page(s) 2" in r.get("pages").detail
+    assert _status(r, "orphans") == STATUS_SERIOUS and "CD-2002" in r.get("orphans").detail
+    assert _status(r, "pages") == STATUS_SERIOUS and "page(s) 2" in r.get("pages").detail
 
 
 def test_information_lines_and_prose_are_not_orphans():
@@ -116,9 +116,9 @@ def test_information_lines_and_prose_are_not_orphans():
 def test_vat_checks():
     a = _analysis([_item("AB-1")], text="TVA FR58085480069 client FR71419568217")
     tpl = {"Adidas": {"match": "FR58085480069"}}
-    assert _status(quality_report(a, match="FR71419568217", name="N", own=OWN), "vat") == STATUS_BLOCKING  # le nôtre
-    assert _status(quality_report(a, match="FR30983268830", name="N", own=OWN), "vat") == STATUS_BLOCKING  # absent du PDF
-    assert _status(quality_report(a, match="FR58085480069", name="N", own=OWN, templates=tpl), "vat") == STATUS_BLOCKING  # déjà pris
+    assert _status(quality_report(a, match="FR71419568217", name="N", own=OWN), "vat") == STATUS_SERIOUS  # le nôtre
+    assert _status(quality_report(a, match="FR30983268830", name="N", own=OWN), "vat") == STATUS_SERIOUS  # absent du PDF
+    assert _status(quality_report(a, match="FR58085480069", name="N", own=OWN, templates=tpl), "vat") == STATUS_SERIOUS  # déjà pris
     assert _status(quality_report(a, match="FR58085480069", name="Adidas", own=OWN, templates=tpl, replacing=True), "vat") == STATUS_OK
     assert _status(quality_report(a, match="", name="N"), "vat") == STATUS_WARNING
 
@@ -126,24 +126,24 @@ def test_vat_checks():
 def test_name_checks():
     a = _analysis([_item("AB-1")])
     tpl = {"Adidas": {"match": "X"}}
-    assert _status(quality_report(a, name=" "), "name") == STATUS_BLOCKING
-    assert _status(quality_report(a, name="adidas", templates=tpl), "name") == STATUS_BLOCKING
+    assert _status(quality_report(a, name=" "), "name") == STATUS_SERIOUS
+    assert _status(quality_report(a, name="adidas", templates=tpl), "name") == STATUS_SERIOUS
     assert _status(quality_report(a, name="adidas", templates=tpl, replacing=True), "name") == STATUS_OK
 
 
-def test_empty_analysis_blocks():
+def test_empty_analysis_is_serious_but_can_be_saved():
     r = quality_report(_analysis([]), name="N")
-    assert not r.can_save and _status(r, "items") == STATUS_BLOCKING
+    assert not r.reads_well and r.can_save and _status(r, "items") == STATUS_SERIOUS
 
 
 # ----------------------------- Écran d'analyse : doutes sur la lecture -----------------------------
-def test_reading_doubts_only_reading_checks_and_skip_forced():
+def test_reading_doubts_only_reading_checks_and_ignore_old_forced_checks():
     clean = _analysis([_item("AB-1", 2, 10.0)], text="Total units: 2")
     assert reading_doubts(clean) == []  # ni total HT ni n° de TVA ni nom : propres à l'enregistrement
     wrong = _analysis([_item("AB-1", 2, 10.0)], text="Total units: 3")
     assert [c.key for c in reading_doubts(wrong)] == ["units"]
     forced = {"forced_checks": ["Unités (2 lues, 3 annoncées) — facture fausse — par Marie, le 2026-11-30"]}
-    assert reading_doubts(wrong, forced) == []  # déjà rappelé par l'avertissement « contrôles forcés »
+    assert [c.key for c in reading_doubts(wrong, forced)] == ["units"]  # ancien forçage : signalé comme les autres
     assert reading_doubts(_analysis([])) == []  # aucun article : cas de l'erreur, pas d'un doute
 
 
@@ -176,7 +176,7 @@ def test_overflow_check_is_a_warning_only_when_something_is_wrong():
     a.chosen.trace.cells = _cells("CLR", "PCBL MMPYBM UI", "KTN ULHHT", "KTN WMTGDK")
     r = quality_report(a, mapping={"sku": "SKU", "color": "CLR"})
     check = r.get("column_overflow-CLR")
-    assert check.status == STATUS_WARNING and "cochez « Un seul mot »" in check.detail and check not in r.blocking
+    assert check.status == STATUS_WARNING and "cochez « Un seul mot »" in check.detail and check not in r.serious
     a.chosen.trace.cells = _cells("CLR", "PCBL", "KTN", "KTN")
     assert not [c for c in quality_report(a, mapping={"sku": "SKU", "color": "CLR"}).checks if c.key.startswith("column_overflow")]
 
@@ -203,10 +203,10 @@ def test_real_invoice_passes_quality_with_its_model(name):
     proposed = [squash(i.value) for i in supplier_identifiers(a.text, own)]
     assert squash(templates[fmt]["match"]) in proposed
     assert not any(squash(o) in proposed for o in own)
-    # le total imprimé est retrouvé (frais compris) et aucun contrôle ne bloque
+    # le total imprimé est retrouvé (frais compris) et aucun contrôle n'est grave
     expected = sum(line_total(i) for i in a.items) + sum(f.amount for f in fees(a))
     total = best_total(printed_totals(a.text), expected)
     assert total is not None
     r = quality_report(a, printed_total=total.value, match=templates[fmt]["match"], name=fmt, own=own,
                        templates=templates, replacing=True)
-    assert r.can_save, r.text()
+    assert r.reads_well, r.text()

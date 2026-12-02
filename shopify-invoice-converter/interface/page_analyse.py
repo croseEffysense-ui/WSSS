@@ -107,7 +107,7 @@ def _render_unread(used: str, pdf: WizardPdf, templates: dict[str, dict], other_
 
 
 def _render_doubts(doubts: list[Check], used: str, pdf: WizardPdf, templates: dict[str, dict]) -> None:
-    """Lecture douteuse (contrôles bloquants sur les articles lus) : rappel discret de la nouvelle version."""
+    """Lecture douteuse (contrôles graves sur les articles lus) : rappel discret de la nouvelle version, sans bloquer."""
     with st.container(border=True):
         st.markdown("🤔 **Cette facture est mal lue ?** Le fournisseur a peut-être changé sa mise en page. "
                     "Créez une nouvelle version du modèle : l'actuelle reste utilisable.")
@@ -298,10 +298,6 @@ def render_convert(choice: str, data: AppData) -> None:
         st.caption(f"📑 Facture lue avec la version **{version_caption(templates[used], current=used == choice)}** du modèle"
                    + (" (choisie automatiquement)." if not forced else "."))
     read_with = analysis.chosen.name if analysis.chosen else used  # en détection automatique aussi
-    forced_checks = (templates.get(read_with) or {}).get("forced_checks") or []
-    if forced_checks and not analysis.error:  # modèle enregistré en forçant un contrôle : rappelé à chaque usage
-        st.warning("⚠️ Ce modèle a été enregistré en **forçant** des contrôles de l'assistant. Vérifiez ces points sur "
-                   "cette facture :\n\n" + "\n".join(f"- {f}" for f in forced_checks))
     # contrôle de sécurité : même analyse, détection automatique comprise
     check = check_model(used, templates, analysis) if choice != AUTO else None
     if unread:  # le contrôle du modèle y figure parmi les autres pistes

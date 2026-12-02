@@ -149,4 +149,5 @@ def test_new_version_does_not_clash_with_its_own_supplier():
     r = quality_report(a, match="DE160705175", name="Carhartt WIP", templates=templates, replacing=True)
     assert r.get("vat").status == "ok" and r.get("name").status == "ok"
     r = quality_report(a, match="DE160705175", name="Carhartt WIP", templates=templates)
-    assert r.get("vat").status == "blocking" and r.get("name").status == "blocking"  # sans choix : jamais en silence
+    assert r.get("vat").status == "serious" and r.get("name").status == "serious"  # sans choix : jamais en silence
+    assert not r.can_save  # nom d'un fournisseur existant sans nouvelle version / correction : prérequis manquant

@@ -53,8 +53,8 @@ SIZE_LAYOUTS: dict[str, str] = {
     "none": "pas de tailles",
 }
 DECIMALS: dict[str, str] = {"": "automatique", ",": "virgule (1.234,56)", ".": "point (1,234.56)"}
-# listes de textes (« ; » dans le Google Sheet) ; forced_checks : contrôles bloquants forcés à l'enregistrement
-# (contrôle, justification, auteur, date), rappelés à chaque lecture d'une facture avec cette version du modèle ;
+# listes de textes (« ; » dans le Google Sheet) ; forced_checks : ancien forçage des contrôles (supprimé), conservé en
+# lecture pour les modèles existants (aller-retour du Sheet sans perte), jamais écrit ni utilisé par l'application ;
 # single_word : en-têtes des colonnes qui n'ont qu'un mot par ligne (« CLR ») : le texte suivant va à la colonne voisine
 LIST_OPTIONS = ("ignore_lines", "page_break_labels", "forced_checks", "single_word")
 ITEM_LAYOUTS: dict[str, str] = {
