@@ -97,6 +97,11 @@ FOOTER_TITLE_RE = re.compile(
 INFO_LINE_RE = re.compile(r"^([^\W\d_][^\W\d_.'/&-]*(?:[ .'/&-]+[^\W\d_]+){0,4})\s*:\s*\S")
 INFO_LINE_MIN_REPEAT = 3
 OVERFLOW_GAP = 1.5  # en largeurs de caractère : écart maximal entre deux mots d'une désignation qui déborde
+# frontière entre deux colonnes de texte lue sur les données, quand le texte n'est pas sous son en-tête (ex. Obey : code
+# couleur sous « CLR », désignations alignées à x≈114, loin à gauche de leur en-tête « DESCRIPTION » à x≈232)
+FRONTIER_TOL = 1.5  # points : débuts de mots « alignés » ; et écart minimal entre les fins des mots qui les précèdent
+FRONTIER_MIN_LINES = 3  # lignes article minimum où le début aligné est retrouvé
+FRONTIER_MIN_SHARE = 0.5  # et part minimale des lignes article qui ont du texte dans la colonne
 
 ROLE_OUTSIDE = "hors tableau"
 ROLE_HEADER = "en-tête"
@@ -185,6 +190,7 @@ class ParseOptions:
     page_break_labels: tuple[str, ...] = ()  # « À reporter » : ligne ignorée SANS fermer le tableau
     item_layout: str = ""  # "" : référence et quantité sur la même ligne | "stacked" : quantités sur une ligne suivante
     size_pattern: str = ""  # taille écrite dans la désignation (« M07 ») : clé de sizes.SIZE_PATTERNS ; "" = non lue
+    single_word: tuple[str, ...] = ()  # en-têtes des colonnes d'un seul mot par ligne (« CLR ») : la suite va à la voisine
 
     @classmethod
     def from_template(cls, template: Optional[dict]) -> "ParseOptions":
@@ -197,6 +203,7 @@ class ParseOptions:
             page_break_labels=tuple(t.get("page_break_labels") or ()),
             item_layout=str(t.get("item_layout") or ""),
             size_pattern=str(t.get("size_pattern") or ""),
+            single_word=tuple(t.get("single_word") or ()),
         )
 
 
@@ -219,6 +226,8 @@ class TableTrace:
     problem: str = ""
     # lignes de regroupement ignorées : {sku, qty, total, children, page, bold} (voir _group_rows)
     groups: list[dict] = field(default_factory=list)
+    # frontières entre colonnes lues sur les données (voir learn_zones), en langage simple
+    frontiers: list[str] = field(default_factory=list)
 
 
 # ----------------------------- Lecture du PDF -----------------------------
@@ -333,6 +342,54 @@ def set_zones(columns: list[Column]) -> None:
         c.hi = (c.x1 + columns[i + 1].x0) / 2 if i + 1 < len(columns) else float("inf")
         if c.field == "description":  # la désignation (alignée à gauche) déborde à droite jusqu'à la colonne suivante
             c.hi = columns[i + 1].x0 if i + 1 < len(columns) else float("inf")
+
+
+def _aligned_start(seconds: list[tuple[float, float]], lines: int) -> Optional[float]:
+    """Début de colonne révélé par les données : le x le plus à gauche où des mots commencent alignés (à FRONTIER_TOL
+    près) sur assez de lignes, alors que les mots qui les précèdent finissent à des endroits différents (codes de
+    longueurs différentes : « PCBL » | « KTN » puis la désignation toujours à x≈114). Des mots qui suivent un code de
+    longueur fixe (« 001 Black », « 002 White ») ne révèlent rien : même colonne ou non, on ne peut pas le savoir."""
+    for x in sorted({x0 for x0, _ in seconds}):
+        group = [prev for x0, prev in seconds if x <= x0 <= x + FRONTIER_TOL]
+        if (len(group) >= FRONTIER_MIN_LINES and len(group) >= FRONTIER_MIN_SHARE * lines
+                and max(group) - min(group) >= FRONTIER_TOL):
+            return x
+    return None
+
+
+def learn_zones(columns: list[Column], lines: list[Line], single_word: tuple[str, ...] = ()) -> list[str]:
+    """Rapproche la frontière entre deux colonnes de TEXTE voisines quand les données ne sont pas sous leur en-tête
+    (modifie `columns`) ; retourne les frontières déplacées, en langage simple. Lue sur les lignes article `lines` :
+    - automatique : le début aligné de la colonne de droite (_aligned_start), à droite du libellé de celle de gauche ;
+    - colonnes d'un seul mot (option du modèle, par en-tête) : la colonne s'arrête au 2e mot le plus à gauche, même
+      avec un seul article.
+    La frontière ne fait que reculer vers la gauche par rapport à la mi-distance entre en-têtes ; les colonnes
+    chiffrées ne bougent jamais. Sans début aligné ni option, les zones restent celles de set_zones."""
+    wanted = {normalize_label(s) for s in single_word if normalize_label(s)}
+    notes: list[str] = []
+    ordered = sorted(columns, key=lambda c: c.x0)
+    for a, b in zip(ordered, ordered[1:]):
+        if a.field in NUMERIC_FIELDS or b.field in NUMERIC_FIELDS:
+            continue
+        seconds: list[tuple[float, float]] = []  # (début d'un mot de texte de la zone de a, fin du mot qui le précède)
+        after_first: list[float] = []  # débuts des mots de la zone de a après le 1er (nombres compris : code « 001 »)
+        filled = 0
+        for ln in lines:
+            zone = [w for w in ln.words if a.holds(w)]
+            text = [w for w in zone if parse_amount(w.text) is None]
+            filled += bool(text)
+            seconds += [(w.x0, prev.x1) for prev, w in zip(text, text[1:])]
+            after_first += [w.x0 for w in zone[1:]]
+        frontier = _aligned_start([(x0, prev) for x0, prev in seconds if x0 > a.x1], filled)
+        how = "début des textes aligné"
+        if normalize_label(a.label) in wanted and after_first:
+            first = min(after_first)
+            if frontier is None or first < frontier:
+                frontier, how = first, "un seul mot par ligne"
+        if frontier is not None and frontier < a.hi:
+            a.hi = b.lo = frontier
+            notes.append(f"« {a.label} » s'arrête à x≈{frontier:.0f}, « {b.label} » commence là ({how})")
+    return notes
 
 
 def merge_header(lines: list[Line]) -> list[Column]:
@@ -793,6 +850,9 @@ def parse_pages(
             "Référence/Code/Article ou Désignation (ou un modèle fournisseur dont les libellés correspondent)."
         )
         return [], trace
+    # frontières lues sur toutes les lignes article du document (les articles sont lus avec les colonnes de la
+    # dernière page, qui peut n'en avoir qu'un)
+    trace.frontiers = learn_zones(columns, [anchor for anchor, _ in rows], opts.single_word)
     built = [_build_items(anchor, extra, columns, trace, opts) for anchor, extra in rows]
     groups = _group_rows(rows, built, columns)
     for n, info in sorted(groups.items(), reverse=True):  # lignes de regroupement : tracées, jamais des articles

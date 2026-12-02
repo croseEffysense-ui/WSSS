@@ -26,7 +26,8 @@ from .quality import (
 )
 from .table_parser import (
     BARCODE_RE, FOOTER_RE, ROLE_CONT, ROLE_FOOTER, ROLE_ITEM, SIZE_PAIR_RE, SKU_TOKEN_RE, Column, Line, ParseOptions, TableTrace,
-    NUMERIC_FIELDS, assign_fields, cells, find_header, grid_row, merge_header, parse_amount, parse_pages, set_zones,
+    NUMERIC_FIELDS, assign_fields, cells, find_header, grid_row, learn_zones, merge_header, parse_amount, parse_pages,
+    set_zones,
 )
 
 METHOD_LABELS = "en-têtes reconnus"
@@ -47,6 +48,7 @@ _PERCENT_RE = re.compile(r"%")
 _ALPHA_WORD_RE = re.compile(r"^[^\W\d_]{2,}$")
 PAGE_NUMBER_RE = re.compile(r"\b(page|p\.?)\s*:?\s*\d+\s*(/\s*\d+)?|\b\d+\s*/\s*\d+\b", re.I)
 LETTERHEAD_Y_TOL = 6  # points : une ligne d'en-tête de lettre revient à la même hauteur sur chaque page
+COLOUR_LABEL_RE = re.compile(r"^(clr|col|colou?rs?|couleurs?|coloris|colori)$")  # en-tête d'une colonne Couleur (normalisé)
 
 
 # ----------------------------- Structures -----------------------------
@@ -452,6 +454,10 @@ def _features(ev: Evaluation) -> list[str]:
         out.append(f"Une taille par ligne dans la colonne « {ev.mapping['size']} »")
     if "color" in ev.mapping:
         out.append(f"Couleur dans la colonne « {ev.mapping['color']} »")
+    if ev.options.get("single_word"):
+        out.append(f"Un seul mot par ligne dans « {' », « '.join(ev.options['single_word'])} » : la suite va à la colonne voisine")
+    if trace and trace.frontiers and not ev.options.get("single_word"):
+        out.append("Textes décalés sous les en-têtes : frontière lue sur les données (" + " ; ".join(trace.frontiers) + ")")
     if "public_price" not in ev.mapping and any(i.public_price is not None for i in ev.items):
         out.append("Prix de vente conseillé lu sur sa propre ligne (« MSRP: »)")
     if " + " in ev.mapping.get("sku", ""):
@@ -532,6 +538,9 @@ def propose_template(pages: list[list[Line]], text: str, own: tuple[str, ...] | 
             trial = evaluate(pages, text, best.mapping, {**best.options, key: values}, best.method, match=proposal.match)
             if trial.score >= best.score:
                 best = trial
+    trial = _colour_column(pages, text, best, columns, proposal.match)
+    if trial is not None:
+        best, columns = trial
     trial = _sku_with_colour(pages, text, best, columns, proposal.match)
     if trial is not None:
         best, columns = trial
@@ -545,7 +554,8 @@ def propose_template(pages: list[list[Line]], text: str, own: tuple[str, ...] | 
 
     proposal.mapping, proposal.options, proposal.method, proposal.evaluation = best.mapping, best.options, best.method, best
     proposal.header = header
-    proposal.columns = column_infos(columns, article_lines(pages, best.analysis.table_trace))
+    proposal.columns = column_infos(columns, article_lines(pages, best.analysis.table_trace),
+                                    single_word=tuple(best.options.get("single_word", ())))
     proposal.features = _features(best)
     if not best.items:
         proposal.problem = "En-tête trouvé, mais aucune ligne d'article lue : vérifiez la ligne d'en-tête et les colonnes."
@@ -586,6 +596,36 @@ def _sku_with_colour(pages: list[list[Line]], text: str, best: Evaluation, colum
     return None
 
 
+def _colour_column(pages: list[list[Line]], text: str, best: Evaluation, columns: list[Column],
+                   match: str) -> Optional[tuple[Evaluation, list[Column]]]:
+    """Colonne titrée « Couleur » (« CLR », « Coloris »…) qui ne contient qu'un code par ligne (« PCBL », « KTN ») une
+    fois sa frontière lue sur les données : proposée en « Couleur », avec l'option « un seul mot » (la désignation alignée
+    juste à sa droite ne s'y mêle plus, même sur une facture de 1 ou 2 articles), si chaque article garde sa couleur et
+    si la mesure ne baisse pas."""
+    trace = best.analysis.table_trace
+    if "color" in best.mapping or trace is None:
+        return None
+    col = next((c for c in sorted(columns, key=lambda c: c.x0) if COLOUR_LABEL_RE.match(normalize_label(c.label))), None)
+    # uniquement quand la frontière de cette colonne a dû être lue sur les données (texte décalé sous les en-têtes)
+    if col is None or not any(f.startswith(f"« {col.label} »") for f in trace.frontiers):
+        return None
+    others = [c for c in columns if c is not col]
+    if col.field == "description" and not any(c.field == "description" for c in others):
+        return None  # la seule colonne de désignation : on ne la retire pas
+    if col.field == "sku" and min((c for c in columns if c.field == "sku"), key=lambda c: c.x0) is col:
+        return None  # la 1re colonne de référence reste la référence
+    fixed = [Column(c.label, c.x0, c.x1, "color" if c is col else c.field, c.lo, c.hi) for c in columns]
+    mapping = mapping_from_columns(fixed)
+    plain = evaluate(pages, text, mapping, best.options, best.method, match=match)
+    if not plain.items or not all(len(i.color.split()) == 1 for i in plain.items):
+        return None  # pas un code par ligne : la colonne n'est pas une colonne de codes couleur
+    trial = evaluate(pages, text, mapping, {**best.options, "single_word": [col.label]}, best.method, match=match)
+    same = [(i.sku, i.color, i.size, i.qty) for i in trial.items] == [(i.sku, i.color, i.size, i.qty) for i in plain.items]
+    if not same or len(trial.items) != len(best.items) or trial.score < best.score:
+        return None
+    return trial, fixed
+
+
 def _single_size(pages: list[list[Line]], text: str, best: Evaluation, columns: list[Column],
                  match: str) -> Optional[tuple[Evaluation, list[Column]]]:
     """Colonne « Taille » qui ne contient qu'une taille par ligne (aucune paire « 40 / 1 ») : proposée en « Taille (une par
@@ -610,9 +650,13 @@ def article_lines(pages: list[list[Line]], trace: Optional[TableTrace]) -> list[
     return [line for lines in pages for line in lines if (line.page, round(line.top, 1)) in keys]
 
 
-def column_infos(columns: list[Column], lines: list[Line], examples: int = 3) -> list[ColumnInfo]:
-    """Colonnes avec 3 exemples de valeurs lues dessous (pour que l'utilisateur reconnaisse chaque colonne)."""
-    texts = _cell_texts(columns, lines)
+def column_infos(columns: list[Column], lines: list[Line], examples: int = 3,
+                 single_word: tuple[str, ...] = ()) -> list[ColumnInfo]:
+    """Colonnes avec 3 exemples de valeurs lues dessous (pour que l'utilisateur reconnaisse chaque colonne), découpées
+    comme à la lecture : frontières lues sur les données et colonnes d'un seul mot (learn_zones)."""
+    zoned = [Column(c.label, c.x0, c.x1, c.field, c.lo, c.hi) for c in columns]  # `columns` reste intact
+    learn_zones(zoned, lines, single_word)
+    texts = _cell_texts(zoned, lines)
     out = []
     for idx, c in enumerate(sorted(columns, key=lambda c: c.x0)):
         orig = columns.index(c)

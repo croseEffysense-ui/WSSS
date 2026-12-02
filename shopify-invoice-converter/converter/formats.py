@@ -54,8 +54,9 @@ SIZE_LAYOUTS: dict[str, str] = {
 }
 DECIMALS: dict[str, str] = {"": "automatique", ",": "virgule (1.234,56)", ".": "point (1,234.56)"}
 # listes de textes (« ; » dans le Google Sheet) ; forced_checks : contrôles bloquants forcés à l'enregistrement
-# (contrôle, justification, auteur, date), rappelés à chaque lecture d'une facture avec cette version du modèle
-LIST_OPTIONS = ("ignore_lines", "page_break_labels", "forced_checks")
+# (contrôle, justification, auteur, date), rappelés à chaque lecture d'une facture avec cette version du modèle ;
+# single_word : en-têtes des colonnes qui n'ont qu'un mot par ligne (« CLR ») : le texte suivant va à la colonne voisine
+LIST_OPTIONS = ("ignore_lines", "page_break_labels", "forced_checks", "single_word")
 ITEM_LAYOUTS: dict[str, str] = {
     "": "une ligne par article (référence et quantité sur la même ligne)",
     "stacked": "article sur plusieurs lignes : la référence, puis les quantités et prix sur une ligne suivante",
@@ -495,4 +496,9 @@ def validate_options(entry: dict) -> list[str]:
         errors.append(f"séparateur décimal « {opts['decimal']} » inconnu (permis : vide, « , » ou « . »)")
     if opts.get("size_layout") in ("pairs", "column") and not str((entry.get("table") or {}).get("sizes") or "").strip():
         errors.append("tailles en colonne : indiquez l'en-tête de la colonne « Tailles / Quantités »")
+    headers = {t for f, label in (entry.get("table") or {}).items() for t in
+               (normalize_label(p) for p in (str(label).split("+") if f in MULTI_COLUMN_FIELDS else [str(label)])) if t}
+    for label in opts.get("single_word", []):
+        if normalize_label(label) not in headers:
+            errors.append(f"colonne d'un seul mot « {label} » : ce n'est pas un en-tête du modèle")
     return errors

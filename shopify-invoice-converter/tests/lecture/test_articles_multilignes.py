@@ -73,12 +73,14 @@ def test_iban_is_never_a_vat_number():
 def test_anonymized_obey_invoice_is_proposed_and_read_completely():
     pages = load_pages_fixture(FIXTURE)
     proposal = propose_template(pages, pages_text(pages), OWN)
-    assert proposal.mapping == {"sku": "STYLE NUMBER + CLR", "description": "DESCRIPTION SIZE SHIPPED", "qty": "TOTAL SHIPPED",
-                                "unit_price_gross": "UNIT PRICE", "total": "EXTENDED AMOUNT"}
+    # CLR = code couleur (un mot par ligne) : proposée en Couleur, la désignation alignée juste à sa droite ne s'y mêle pas
+    assert proposal.mapping == {"sku": "STYLE NUMBER", "color": "CLR", "description": "DESCRIPTION SIZE SHIPPED",
+                                "qty": "TOTAL SHIPPED", "unit_price_gross": "UNIT PRICE", "total": "EXTENDED AMOUNT"}
     assert proposal.options["item_layout"] == "stacked" and proposal.options["size_layout"] == "grid"
+    assert proposal.options["single_word"] == ["CLR"]
     items = proposal.items
     assert len(items) == 19 and sum(i.qty for i in items) == 37 and round(sum(i.total for i in items), 2) == 782.40
-    assert len({(i.sku, i.size) for i in items}) == 19  # STYLE + CLR : deux coloris du même style restent distincts
+    assert len({(i.sku, i.color, i.size) for i in items}) == 19  # deux coloris du même style restent distincts
     assert sum(1 for i in items if i.public_price) == 19  # « MSRP: » lu sur chaque article
     r = quality_report(proposal.analysis, printed_total=782.40, name="Obey", own=OWN)
     assert r.can_save, r.text()

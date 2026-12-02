@@ -5,8 +5,8 @@ import pytest
 from converter.analysis import AUTO, analyze
 from converter.models import LineItem
 from converter.quality import (
-    KIND_HT, KIND_OTHER, KIND_TAX, KIND_TTC, STATUS_BLOCKING, STATUS_OK, STATUS_WARNING, PrintedTotal, best_total, fees,
-    printed_totals, quality_report, reading_doubts,
+    KIND_HT, KIND_OTHER, KIND_TAX, KIND_TTC, STATUS_BLOCKING, STATUS_OK, STATUS_WARNING, PrintedTotal, best_total,
+    column_doubts, fees, printed_totals, quality_report, reading_doubts,
 )
 from converter.table_parser import ROLE_IGNORED, ROLE_ITEM, ROLE_OUTSIDE, LineTrace
 
@@ -145,6 +145,40 @@ def test_reading_doubts_only_reading_checks_and_skip_forced():
     forced = {"forced_checks": ["Unités (2 lues, 3 annoncées) — facture fausse — par Marie, le 2026-11-30"]}
     assert reading_doubts(wrong, forced) == []  # déjà rappelé par l'avertissement « contrôles forcés »
     assert reading_doubts(_analysis([])) == []  # aucun article : cas de l'erreur, pas d'un doute
+
+
+# ----------------------------- Colonnes Référence / Couleur qui avalent leur voisine -----------------------------
+def _cells(label, *values):
+    return [{label: v} for v in values]
+
+
+def test_column_doubts_signals():
+    colour = {"color": "CLR"}
+    # Obey avant la correction : le 1er mot (code) se répète, la suite (début de désignation) change à chaque ligne
+    before = _cells("CLR", "PCBL MMPYBM UI", "KTN ULHHT", "UWG TOZC AHB", "UWG ZBJFULZ", "VZIJ TOZC GTEYB")
+    assert "le 1er mot se répète (UWG)" in column_doubts(before, colour)["CLR"]
+    # quelques lignes à plusieurs mots parmi des codes d'un mot
+    assert "plusieurs mots sur 1 ligne(s) (« RD TEE »)" in column_doubts(_cells("CLR", "BLK", "NAVY", "WHT", "RD TEE"), colour)["CLR"]
+    # Couleur : toutes différentes et aucune reconnue
+    odd = _cells("CLR", "QXZ", "PLV", "MRT")
+    assert "aucune reconnue" in column_doubts(odd, colour, ["Black", "Navy"])["CLR"]
+    assert column_doubts(_cells("CLR", "Black", "Navy", "MRT"), colour, ["Black", "Navy"]) == {}
+    # une référence différente à chaque ligne est normale ; codes d'un mot, couleurs répétées : rien à signaler
+    assert column_doubts(_cells("Code", "A1", "A2", "A3"), {"sku": "Code"}) == {}
+    assert column_doubts(_cells("CLR", "PCBL", "KTN", "UWG", "UWG"), colour, []) == {}
+    # référence sur plusieurs colonnes : chaque morceau est contrôlé ; sans modèle : rien
+    assert set(column_doubts(before, {"sku": "STYLE NUMBER + CLR"})) == {"CLR"}
+    assert column_doubts(before, None) == {}
+
+
+def test_overflow_check_is_a_warning_only_when_something_is_wrong():
+    a = _analysis([_item("A1"), _item("A2"), _item("A3")])
+    a.chosen.trace.cells = _cells("CLR", "PCBL MMPYBM UI", "KTN ULHHT", "KTN WMTGDK")
+    r = quality_report(a, mapping={"sku": "SKU", "color": "CLR"})
+    check = r.get("column_overflow-CLR")
+    assert check.status == STATUS_WARNING and "cochez « Un seul mot »" in check.detail and check not in r.blocking
+    a.chosen.trace.cells = _cells("CLR", "PCBL", "KTN", "KTN")
+    assert not [c for c in quality_report(a, mapping={"sku": "SKU", "color": "CLR"}).checks if c.key.startswith("column_overflow")]
 
 
 # ----------------------------- Vraies factures -----------------------------

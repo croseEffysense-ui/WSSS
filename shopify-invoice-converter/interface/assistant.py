@@ -25,8 +25,8 @@ from converter.normalizer import color_reads
 from converter.page_image import ColumnBox, render_page
 from converter.quality import (
     ACTION_FORCE, ACTION_HEADER, ACTION_NAME, ACTION_NOT_ARTICLE, ACTION_SUPPLIER, ACTION_TABLE, ACTION_TOTAL, ACTION_UNITS,
-    MIN_JUSTIFICATION, PRINTED_DATA_WARNINGS, STATUS_BLOCKING, QualityReport, fees, forced_entry, not_article_label,
-    orphan_lines, quality_report,
+    MIN_JUSTIFICATION, PRINTED_DATA_WARNINGS, STATUS_BLOCKING, QualityReport, column_doubts, fees, forced_entry,
+    not_article_label, orphan_lines, quality_report,
 )
 from converter.sizes import (
     DOC_SIZES, SIZE_PATTERNS, SIZE_SYSTEMS, chart_names, charts_from_doc, preview_sizes, size_pattern_label, suggest_size_pattern,
@@ -154,7 +154,8 @@ def _mapping(w: dict, proposal: Proposal) -> tuple[dict[str, str], list[str]]:
     return mapping, errors
 
 
-READING_OPTIONS = ("page_break_labels", "ignore_lines", "size_layout", "sku_prefix", "decimal", "item_layout", "size_pattern")
+READING_OPTIONS = ("page_break_labels", "ignore_lines", "size_layout", "sku_prefix", "decimal", "item_layout", "size_pattern",
+                   "single_word")
 
 
 def _options(w: dict, proposal: Proposal, templates: dict) -> dict:
@@ -170,6 +171,10 @@ def _options(w: dict, proposal: Proposal, templates: dict) -> dict:
         options.pop("size_pattern", None)
         if w["size_pattern"]:
             options["size_pattern"] = w["size_pattern"]
+    if "single_word" in w:  # colonnes « Un seul mot » cochées à l'écran 3 (remplacent celles du modèle ou proposées)
+        options.pop("single_word", None)
+        if w["single_word"]:
+            options["single_word"] = list(w["single_word"])
     if w.get("not_articles"):
         options["ignore_lines"] = list(dict.fromkeys([*options.get("ignore_lines", []), *w["not_articles"]]))
     if options.get("size_layout") in ("pairs", "column") and "sizes" not in _mapping(w, proposal)[0]:
@@ -228,7 +233,7 @@ def _step_pdf(w: dict, profiles: dict, templates: dict, on_use: Callable[[str, O
     if up is not None:
         w["pdf"] = WizardPdf(up.name, up.getvalue())
         for key in ("fields", "columns", "vat", "vat_other", "name", "total", "sizes", "chart", "mode", "version_label", "extra",
-                    "size_pattern", "not_articles", "units_fix", "total_fix", "force"):
+                    "size_pattern", "not_articles", "units_fix", "total_fix", "force", "single_word"):
             w.pop(key, None)
     pdf: Optional[WizardPdf] = w.get("pdf")
     if pdf is None:
@@ -296,17 +301,35 @@ def _step_table(w: dict, proposal: Proposal, ev: Evaluation, pdf: WizardPdf) -> 
         if png:
             st.image(png, caption=f"Page {header.page} : en-tête encadré en rouge, une couleur par colonne utilisée, "
                                   "articles lus soulignés en vert.", width="stretch")
-    st.markdown("**Pour chaque colonne de la facture, dites ce qu'elle contient.** Les exemples sont lus sous l'en-tête.")
-    df = pd.DataFrame([{"Colonne de la facture": c.label, "Exemples lus": " · ".join(c.examples),
-                        "Ce qu'elle contient": FIELD_CHOICES.get(fields.get(c.label, ""), FIELD_CHOICES[""])} for c in columns])
+    st.markdown("**Pour chaque colonne de la facture, dites ce qu'elle contient.** Les exemples sont lus sous l'en-tête, "
+                "découpés exactement comme à la lecture : si une colonne avale le début de sa voisine (« PCBL MMPYBM » "
+                "au lieu de « PCBL »), cochez « Un seul mot ».")
+    cells = ev.analysis.table_trace.cells if ev.analysis.table_trace else []
+    single = set(ev.options.get("single_word", []))
+    doubts = column_doubts(cells, ev.mapping, color_reads(load_json(DOC_RULES)) if "color" in ev.mapping else None)
+    locked = ["Colonne de la facture", "Exemples lus", "Découpage"]
+    df = pd.DataFrame([{"Colonne de la facture": c.label, "Exemples lus": " · ".join(_examples(cells, c)),
+                        "Ce qu'elle contient": FIELD_CHOICES.get(fields.get(c.label, ""), FIELD_CHOICES[""]),
+                        "Un seul mot": c.label in single,
+                        "Découpage": f"⚠️ {doubts[c.label]}" if c.label in doubts else ""} for c in columns])
     edited = st.data_editor(
         df, hide_index=True, width="stretch", num_rows="fixed",
         key="wiz-cols-" + "|".join(c.label for c in columns),  # stable d'une exécution à l'autre : les choix sont gardés
-        disabled=["Colonne de la facture", "Exemples lus"],
-        column_config=mark_columns({"Ce qu'elle contient": st.column_config.SelectboxColumn(
-            options=list(FIELD_CHOICES.values()), required=True)}, disabled=["Colonne de la facture", "Exemples lus"], columns=df.columns),
+        disabled=locked,
+        column_config=mark_columns({
+            "Ce qu'elle contient": st.column_config.SelectboxColumn(options=list(FIELD_CHOICES.values()), required=True),
+            "Un seul mot": st.column_config.CheckboxColumn(
+                help="Cochez si la colonne ne contient qu'un mot par ligne (un code couleur « PCBL », une référence) : "
+                     "le texte qui suit va à la colonne voisine."),
+        }, disabled=locked, columns=df.columns),
     )
+    before = (w.get("fields"), sorted(single))
     w["fields"] = {r["Colonne de la facture"]: _LABEL_TO_FIELD.get(r["Ce qu'elle contient"], "") for _, r in edited.iterrows()}
+    w["single_word"] = [r["Colonne de la facture"] for _, r in edited.iterrows() if r["Un seul mot"]]
+    if (w["fields"], sorted(w["single_word"])) != before:
+        st.rerun()  # relecture immédiate : exemples, couleurs et contrôles suivent le choix qui vient d'être fait
+    for f in ev.analysis.table_trace.frontiers if ev.analysis.table_trace else []:
+        st.caption(f"✂️ Frontière lue sur les données : {f}.")
     _, errors = _mapping(w, proposal)
     for e in errors:
         st.warning(e)
@@ -330,7 +353,14 @@ def _step_table(w: dict, proposal: Proposal, ev: Evaluation, pdf: WizardPdf) -> 
                 w["header"] = chosen
                 w["columns"] = None if chosen == proposal.header else columns_for_header(ev.analysis.pages, chosen)
                 w.pop("fields", None)
+                w.pop("single_word", None)
                 st.rerun()
+
+
+def _examples(cells: list[dict[str, str]], col: ColumnInfo, n: int = 3) -> list[str]:
+    """3 valeurs lues sous la colonne par la lecture en cours (choix de l'écran 3 compris), sinon celles de la proposition."""
+    read = [v for r in cells if (v := str(r.get(col.label, "")).strip())][:n]
+    return read or list(col.examples)
 
 
 def _has_sizes(ev: Evaluation) -> bool:

@@ -196,7 +196,7 @@ def test_sheets_template_row_and_old_three_column_sheet():
                                        "Logo", "Disposition des tailles", "Préfixe SKU", "Séparateur décimal",
                                        "Libellé du total", "Libellé des unités", "Disposition des articles",
                                        "Taille dans la désignation", "Lignes ignorées", "Libellés de report de page",
-                                       "Contrôles forcés", "Totaux de référence", "Version", "Libellé de version",
+                                       "Contrôles forcés", "Colonnes d'un seul mot", "Totaux de référence", "Version", "Libellé de version",
                                        "Créée le", "Archivée"]
     encore =next(f for f in doc["formats"] if f["name"] == "Encore")
     assert (encore["size_system"], encore["size_chart"]) == ("US", "Chaussures")

@@ -494,6 +494,49 @@ def _column_checks(items: list[LineItem], mapping: Optional[dict[str, str]], col
     return checks
 
 
+MIN_DOUBT_VALUES = 3  # valeurs lues minimum pour juger une colonne Référence / Couleur
+
+
+def column_doubts(cells: list[dict[str, str]], mapping: Optional[dict[str, str]],
+                  colors: Optional[list[str]] = None) -> dict[str, str]:
+    """Colonnes Référence et Couleur du modèle qui semblent avaler le début de la colonne voisine : {en-tête: raison}.
+
+    `cells` = textes lus colonne par colonne sur chaque ligne article (TableTrace.cells). Signaux :
+    - quelques lignes à plusieurs mots alors que la plupart n'en ont qu'un ;
+    - le 1er mot se répète d'une ligne à l'autre (« UWG », « VZIJ ») mais la suite change à chaque fois ;
+    - Couleur seulement (`colors` = écritures connues) : valeurs toutes différentes et aucune reconnue.
+    Vide si rien d'anormal (ou sans modèle)."""
+    out: dict[str, str] = {}
+    for fld in ("sku", "color"):
+        for label in [p.strip() for p in str((mapping or {}).get(fld) or "").split("+") if p.strip()]:
+            key = next((k for r in cells for k in r if normalize_label(k) == normalize_label(label)), label)
+            values = [v for r in cells if (v := str(r.get(key, "")).strip())]
+            if len(values) < MIN_DOUBT_VALUES:
+                continue
+            multi = [v for v in values if len(v.split()) > 1]
+            firsts = {v.split()[0] for v in values}
+            if multi and len(values) - len(multi) >= len(multi):
+                out[label] = (f"plusieurs mots sur {len(multi)} ligne(s) (« {multi[0]} ») alors que les autres n'en ont qu'un")
+            elif multi and len(firsts) < len(values) and len(set(values)) > len(firsts):
+                repeated = sorted({v.split()[0] for v in values if sum(x.split()[0] == v.split()[0] for x in values) > 1})
+                out[label] = (f"le 1er mot se répète ({', '.join(repeated[:4])}) mais la suite change à chaque ligne "
+                              f"(« {multi[0]} »)")
+            elif fld == "color" and colors is not None and len(set(values)) == len(values) \
+                    and len(unknown_colors(values, colors)) == len(values):
+                out[label] = f"valeurs toutes différentes et aucune reconnue (« {values[0]} », « {values[1]} »…)"
+    return out
+
+
+def _overflow_checks(a: Analysis, mapping: Optional[dict[str, str]], colors: Optional[list[str]]) -> list[Check]:
+    """Avertissement par colonne Référence / Couleur suspecte (column_doubts) ; rien si tout va bien."""
+    trace = a.table_trace
+    doubts = column_doubts(trace.cells if trace else [], mapping, colors)
+    return [Check(f"column_overflow-{label}", f"Découpage de la colonne « {label} »", STATUS_WARNING,
+                  f"{reason} : elle avale sans doute le début de la colonne voisine. À l'écran 3, vérifiez les exemples "
+                  "lus et cochez « Un seul mot » si cette colonne ne contient qu'un code par ligne")
+            for label, reason in doubts.items()]
+
+
 def _supplier_checks(a: Analysis, match: str, name: str, own: Iterable[str], templates: dict[str, dict], replacing: bool) -> list[Check]:
     checks: list[Check] = []
     # remplacement ou nouvelle version : les versions du même fournisseur ne sont pas des conflits (même nom, même n° de TVA)
@@ -547,4 +590,5 @@ def quality_report(
     own = list(own)
     return QualityReport([*_supplier_checks(analysis, match, name, own, templates or {}, replacing),
                           *_table_checks(analysis, printed_total, units_label, declared_units),
-                          *_column_checks(analysis.items, mapping, colors)])
+                          *_column_checks(analysis.items, mapping, colors),
+                          *_overflow_checks(analysis, mapping, colors)])

@@ -65,6 +65,7 @@ _OPTION_HEADERS = {
     "total_label": "Libellé du total", "units_label": "Libellé des unités", "item_layout": "Disposition des articles",
     "size_pattern": "Taille dans la désignation", "ignore_lines": "Lignes ignorées",
     "page_break_labels": "Libellés de report de page", "forced_checks": "Contrôles forcés",
+    "single_word": "Colonnes d'un seul mot",
 }
 assert set(_OPTION_HEADERS) == {*TEXT_OPTIONS, *LIST_OPTIONS}  # garde-fou : chaque option a son en-tête
 
