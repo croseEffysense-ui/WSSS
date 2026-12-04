@@ -1,0 +1,171 @@
+/* Styles de la piste du bandeau, chargés par interface/jeu_piste.py (repris de l'ancien bandeau) + couches du jeu.
+   Couleurs en currentColor : suivent le thème. Code du danger : pas d'orange = jamais mortel (fissure, plaque fermée,
+   tremplin, dessus des blocs) ; l'orange se saute. */
+:host { display: block; }
+/* Piste : ligne de sol + trottoir ; overflow caché pour que la planche entre et sorte du cadre.
+   64 px de haut : place pour la ligne haute (plateformes) et les figures. */
+.ws-hdr-track { position: relative; height: 64px; overflow: hidden; cursor: pointer; border-radius: 4px;
+                outline: none; user-select: none; -webkit-user-select: none; touch-action: manipulation;
+                -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; isolation: isolate; }
+/* Partie en cours : un appui long au doigt ne fait ni défiler, ni zoomer (hors partie, la page défile normalement) */
+.ws-hdr-track:is([data-state="play"], [data-state="paused"]) { touch-action: none; }
+.ws-hdr-track:focus-visible { box-shadow: inset 0 0 0 2px #ff5a1f; }
+/* Ligne de sol sous tous les éléments (trou, fissures) : z-index -1 dans la piste isolée */
+.ws-hdr-track::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+                       background: currentColor; opacity: .3; z-index: -1; }
+.ws-hdr-curb { position: absolute; left: calc(71.43% - 9.3px); bottom: 2px; width: 38px; height: 7px; border-radius: 2px 2px 0 0;
+               border-top: 3px solid #ff5a1f; background: color-mix(in srgb, currentColor 30%, transparent); }
+/* Planche : `mover` traverse la piste, `deck` saute et bascule, `spin` tourne pendant un trick */
+.ws-hdr-mover { position: absolute; inset: 0; transform: translateX(calc(8% + 64px)); }
+.ws-hdr-deck { position: absolute; left: -64px; bottom: 2px; width: 56px; height: 18px; perspective: 140px; }
+.ws-hdr-spin { position: absolute; inset: 0; transform-origin: 50% 40%; }
+.ws-hdr-plank { position: absolute; left: 7px; right: 7px; top: 5px; height: 4px; border-radius: 2px;
+                background: currentColor; }
+.ws-hdr-plank::before, .ws-hdr-plank::after { content: ""; position: absolute; top: 0; width: 9px; height: 4px;
+                                              border-radius: 2px; background: currentColor; }
+.ws-hdr-plank::before { left: -7px; transform-origin: right center; transform: rotate(25deg); }
+.ws-hdr-plank::after { right: -7px; transform-origin: left center; transform: rotate(-25deg); }
+.ws-hdr-wheel { position: absolute; bottom: 0; width: 8px; height: 8px; border-radius: 50%; background: #ff5a1f; }
+.ws-hdr-w1 { left: 11px; } .ws-hdr-w2 { left: 37px; }
+/* Grind : étincelles sous les roues */
+.ws-hdr-deck.ws-grind::after { content: ""; position: absolute; left: 6px; bottom: -2px; width: 44px; height: 2px;
+                               background: repeating-linear-gradient(90deg, #ff5a1f 0 3px, transparent 3px 7px); }
+@media (prefers-reduced-motion: no-preference) {
+  /* Un passage de ~5,6 s toutes les 16 s, départ après 3 s pour ne pas rejouer dès qu'on clique */
+  .ws-hdr-mover { transform: translateX(0); animation: ws-hdr-roll 16s linear 3s infinite backwards; }
+  .ws-hdr-deck { animation: ws-hdr-ollie 16s linear 3s infinite; }
+  .ws-hdr-spin { animation: ws-hdr-flip 16s linear 3s infinite; }
+  .ws-demo-l1 { animation: ws-demo-l1 16s linear 3s infinite; }
+  .ws-demo-l2 { animation: ws-demo-l2 16s linear 3s infinite; }
+  .ws-demo-l3 { animation: ws-demo-l3 16s linear 3s infinite; }
+  .ws-game-figs > * { transition: opacity .15s; }
+}
+@keyframes ws-hdr-roll { 0% { transform: translateX(0); } 35%, 100% { transform: translateX(calc(100% + 64px)); } }
+/* Démo : cahot sur la plaque, ollie sur le trottoir et manual dessus, grind sur le rail, kickflip au-dessus du bloc,
+   ollie court sur le trou. Manual : rotation de -9° compensée de 3 px pour garder la roue arrière au sol. */
+@keyframes ws-hdr-ollie {
+  0%, 3.8% { transform: none; }
+  4% { transform: translateY(1px); }
+  4.2%, 6.6% { transform: none; }
+  7% { transform: translateY(-6px) rotate(-12deg); }
+  7.5% { transform: translateY(-11px) rotate(0); }
+  8% { transform: translateY(-8px) rotate(4deg); }
+  8.3%, 8.8% { transform: translateY(-6px); }
+  9.2%, 12.8% { transform: translateY(-9px) rotate(-9deg); }
+  13.2%, 15% { transform: translateY(-6px); }
+  15.6% { transform: translateY(0) rotate(3deg); }
+  15.9%, 16.5% { transform: none; }
+  16.9% { transform: translateY(-9px) rotate(-12deg); }
+  17.2% { transform: translateY(-15px) rotate(0); }
+  17.6%, 20.5% { transform: translateY(-9px); }
+  20.9% { transform: translateY(-16px) rotate(-8deg); }
+  21.4% { transform: translateY(-8px) rotate(5deg); }
+  21.8%, 22.8% { transform: none; }
+  23.6% { transform: translateY(-10px) rotate(-12deg); }
+  25% { transform: translateY(-20px) rotate(0); }
+  26.4% { transform: translateY(-9px) rotate(6deg); }
+  27%, 29.8% { transform: none; }
+  30.4% { transform: translateY(-6px) rotate(-12deg); }
+  31.3% { transform: translateY(-10px) rotate(0); }
+  32.2% { transform: translateY(-4px) rotate(5deg); }
+  32.8%, 100% { transform: none; }
+}
+@keyframes ws-hdr-flip { 0%, 23.6% { transform: none; } 26.2%, 100% { transform: rotateX(360deg); } }
+/* Étiquettes de la démo : le nom de la figure apparaît à côté de la planche */
+@keyframes ws-demo-l1 { 0%, 9% { opacity: 0; } 9.5%, 13% { opacity: 1; } 13.6%, 100% { opacity: 0; } }
+@keyframes ws-demo-l2 { 0%, 17.6% { opacity: 0; } 18%, 21% { opacity: 1; } 21.6%, 100% { opacity: 0; } }
+@keyframes ws-demo-l3 { 0%, 26.2% { opacity: 0; } 26.6%, 29.4% { opacity: 1; } 30%, 100% { opacity: 0; } }
+
+/* Partie en cours : la démo CSS s'efface, la planche et les obstacles sont placés par le script */
+.ws-hdr-track:not([data-state="demo"]) :is(.ws-hdr-mover, .ws-hdr-deck, .ws-hdr-spin) { animation: none; }
+.ws-hdr-track:not([data-state="demo"]) .ws-hdr-mover { transform: none; }
+.ws-hdr-track:not([data-state="demo"]) > :is(.ws-hdr-curb, .ws-demo) { display: none; }
+/* Obstacles, dans le style du trottoir : corps gris, dessus orange */
+.ws-game-obstacles, .ws-game-decor { position: absolute; inset: 0; pointer-events: none; }
+.ws-game-obstacles > *, .ws-game-decor > * { position: absolute; left: 0; bottom: 2px; will-change: transform; }
+.ws-demo { position: absolute; bottom: 2px; }
+.ws-game-cone { width: 14px; height: 15px; clip-path: polygon(36% 0, 64% 0, 100% 100%, 0 100%);
+                background: linear-gradient(#ff5a1f 0 28%, color-mix(in srgb, currentColor 30%, transparent) 28%); }
+/* Rail de longueur variable : barre orange, pieds aux deux bouts et tous les 46 px */
+.ws-game-rail { width: 46px; height: 6px; border-top: 3px solid #ff5a1f; border-radius: 2px 2px 0 0;
+                background: repeating-linear-gradient(90deg, transparent 0 43px,
+                                                      color-mix(in srgb, currentColor 30%, transparent) 43px 46px); }
+.ws-game-rail::before, .ws-game-rail::after { content: ""; position: absolute; bottom: 0; width: 3px; height: 6px;
+                                              background: color-mix(in srgb, currentColor 30%, transparent); }
+.ws-game-rail::before { left: 5px; } .ws-game-rail::after { right: 5px; }
+/* Trottoir surélevé (6 px) : bordure orange sur l'arête de montée (elle se saute) ; dessus et descente sans danger */
+.ws-game-walk { height: 4px; border-top: 2px solid color-mix(in srgb, currentColor 55%, transparent);
+                background: color-mix(in srgb, currentColor 18%, transparent); border-radius: 0 3px 0 0; }
+.ws-game-walk::before { content: ""; position: absolute; left: 0; top: -2px; width: 10px; height: 6px; box-sizing: border-box;
+                        border-top: 3px solid #ff5a1f; border-left: 2px solid #ff5a1f; border-radius: 2px 0 0 0; }
+/* Marches et plateforme de la ligne haute (hauteur posée par le script) : dessus orange comme le trottoir ;
+   marche de descente grise (on l'aborde par le haut) */
+.ws-game-ledge { box-sizing: border-box; border-top: 3px solid #ff5a1f; border-radius: 2px 2px 0 0;
+                 background: color-mix(in srgb, currentColor 22%, transparent); }
+.ws-game-ledge.ws-down { border-top-color: color-mix(in srgb, currentColor 45%, transparent); }
+/* Banc (16 px) : assise orange, deux pieds */
+.ws-game-bench { width: 64px; height: 16px; box-sizing: border-box; border-top: 3px solid #ff5a1f; border-radius: 2px 2px 0 0;
+                 background: linear-gradient(color-mix(in srgb, currentColor 30%, transparent) 0 0) top / 100% 3px no-repeat,
+                             linear-gradient(90deg, color-mix(in srgb, currentColor 30%, transparent) 0 4px, transparent 4px 60px,
+                                             color-mix(in srgb, currentColor 30%, transparent) 60px) bottom / 100% 10px no-repeat; }
+/* Tremplin (12 px) : pente grise, sans danger ; la planche décolle au bout */
+.ws-game-kicker { width: 48px; height: 12px; clip-path: polygon(0 100%, 100% 0, 100% 100%);
+                  background: linear-gradient(to top left, color-mix(in srgb, currentColor 55%, transparent) 0 2px,
+                                              color-mix(in srgb, currentColor 22%, transparent) 2px); }
+/* Au ras du sol, sans orange donc sans danger : plaque fermée et fissure (un simple cahot) */
+.ws-game-lid { width: 22px; height: 3px; bottom: 1px; border-radius: 50%;
+               background: repeating-linear-gradient(90deg, color-mix(in srgb, currentColor 60%, transparent) 0 4px,
+                                                     color-mix(in srgb, currentColor 35%, transparent) 4px 6px); }
+.ws-game-crack { width: 16px; height: 3px; bottom: 0; background: color-mix(in srgb, currentColor 60%, transparent);
+                 clip-path: polygon(0 40%, 22% 0, 45% 55%, 70% 5%, 100% 45%, 100% 80%, 70% 45%, 45% 100%, 22% 40%, 0 85%); }
+/* Plaque ouverte : trou hachuré orange, mortel ; le couvercle (gris) est posé à côté */
+.ws-game-hole { width: 26px; height: 4px; bottom: 0;
+                background: repeating-linear-gradient(-45deg, #ff5a1f 0 3px, color-mix(in srgb, currentColor 85%, transparent) 3px 6px); }
+.ws-game-hole::after { content: ""; position: absolute; left: 30px; bottom: 2px; width: 18px; height: 2px; border-radius: 1px;
+                       background: color-mix(in srgb, currentColor 40%, transparent); }
+/* Décor de fond, très pâle et sans orange : jamais un obstacle */
+.ws-game-hydrant { width: 6px; height: 10px; border-radius: 3px 3px 1px 1px; background: currentColor; opacity: .12; }
+.ws-game-hydrant::before { content: ""; position: absolute; left: -2px; top: 4px; width: 10px; height: 2px; border-radius: 1px;
+                           background: currentColor; }
+.ws-game-post { width: 4px; height: 12px; border-radius: 2px 2px 0 0; background: currentColor; opacity: .12; }
+/* Figures : nom du trick et combo en haut à gauche, derrière la planche (zone déjà franchie) ; étiquettes de la démo */
+.ws-game-figs { position: absolute; left: .3rem; top: 3px; pointer-events: none; white-space: nowrap;
+                font: italic 900 .7rem/1.25 Impact, "Arial Black", system-ui, sans-serif; text-transform: uppercase; }
+.ws-game-figs > * { display: block; }
+.ws-game-figs > :empty { opacity: 0; }
+.ws-game-combo { color: color-mix(in srgb, currentColor 70%, transparent); font-variant-numeric: tabular-nums; }
+.ws-demo-label { top: 6px; bottom: auto; opacity: 0; pointer-events: none; white-space: nowrap;
+                 font: italic 900 .7rem/1 Impact, "Arial Black", system-ui, sans-serif; text-transform: uppercase; }
+/* Jauge d'équilibre du manual, au-dessus de la planche : se remplit, pleine = déséquilibre */
+.ws-game-gauge { position: absolute; left: 0; bottom: 2px; width: 26px; height: 3px; border-radius: 2px; pointer-events: none;
+                 background: color-mix(in srgb, currentColor 22%, transparent); }
+.ws-game-gauge[hidden] { display: none; }
+.ws-game-gauge > span { display: block; height: 100%; border-radius: inherit; background: #ff5a1f;
+                        transform-origin: left center; transform: scaleX(0); }
+/* Zones tactiles (doigt) : chevrons discrets à gauche et à droite pendant une partie */
+.ws-game-zones { display: none; position: absolute; inset: 0; pointer-events: none; padding: 0 .5rem;
+                 justify-content: space-between; align-items: center; font: 700 1.2rem/1 system-ui, sans-serif; opacity: .18; }
+@media (pointer: coarse) { .ws-hdr-track[data-state="play"] .ws-game-zones { display: flex; } }
+/* Score et record, discrets à droite ; messages (« Gamelle ! ») à côté de la planche */
+.ws-game-hud { position: absolute; right: .3rem; top: 3px; font-size: .75rem; line-height: 1.2; white-space: nowrap;
+               color: color-mix(in srgb, currentColor 75%, transparent); font-variant-numeric: tabular-nums;
+               pointer-events: none; }
+.ws-game-hint { opacity: 0; transition: opacity .2s; }
+.ws-hdr-track[data-state="demo"]:is(:hover, :focus-visible) .ws-game-hint { opacity: 1; }
+.ws-hdr-track[data-state="entry"] .ws-game-hud { display: none; }
+.ws-game-msg { position: absolute; left: 120px; top: 50%; transform: translateY(-60%); pointer-events: none;
+               white-space: nowrap; font: italic 900 .95rem/1.2 Impact, "Arial Black", system-ui, sans-serif;
+               text-transform: uppercase; }
+.ws-game-msg:empty { display: none; }
+/* Saisie du pseudo, comme une borne d'arcade */
+.ws-game-entry { position: absolute; right: .3rem; top: 50%; transform: translateY(-50%); display: flex;
+                 align-items: center; gap: .35rem; font-size: .8rem; }
+.ws-game-entry[hidden] { display: none; }
+.ws-game-entry label { display: flex; align-items: center; gap: .35rem; font-weight: 700; }
+.ws-game-entry input { width: 11rem; height: 26px; box-sizing: border-box; padding: 0 .4rem; border-radius: 5px;
+                       border: 1px solid color-mix(in srgb, currentColor 35%, transparent); background: transparent;
+                       color: inherit; font: inherit; font-weight: 400; }
+.ws-game-entry input:focus { outline: 2px solid #ff5a1f; outline-offset: 0; }
+.ws-game-entry button { height: 26px; padding: 0 .6rem; border: 0; border-radius: 5px; transform: skew(-8deg);
+                        background: #ff5a1f; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+@media (max-width: 640px) { .ws-game-entry input { width: 7rem; } .ws-game-msg { left: 112px; } }

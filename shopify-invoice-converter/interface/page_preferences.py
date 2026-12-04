@@ -112,7 +112,7 @@ def render_records() -> None:
             st.info("Aucun record pour l'instant : à toi de lancer la première partie !")
             return
         table = pd.DataFrame([
-            {"Rang": f"{MEDALS.get(i, '')} {i}".strip(), "Pseudo": r["pseudo"], "Score": f"{r['score']} m",
+            {"Rang": f"{MEDALS.get(i, '')} {i}".strip(), "Pseudo": r["pseudo"], "Score": f"{r['score']} pts",
              "Date": r["date"]}
             for i, r in enumerate(board, 1)
         ])
