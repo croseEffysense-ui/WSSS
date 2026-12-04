@@ -12,9 +12,20 @@ from .models import EXTRACTION_ALERTS, LineItem, items_to_df, row_sku
 
 STATUS = "État"
 ALERTS = "Alertes"
-ALERT_MARK = "⚠️"  # ligne en alerte ; vide quand tout va bien
+ALERT_MARK = "⚠️"  # ligne en alerte, suivi du nombre d'alertes (status_cell) ; vide quand tout va bien
 SEPARATOR = " | "  # même séparateur que la colonne « Alertes » de items_to_df
-FIRST_LINE = 1  # numéro affiché de la première ligne (index du tableau, repris dans le détail des alertes)
+FIRST_LINE = 1  # numéro affiché de la première ligne (index du tableau)
+
+
+def _unique(warnings) -> list[str]:
+    """Alertes sans doublon ni texte vide, ordre conservé."""
+    return list(dict.fromkeys(w for w in warnings if w))
+
+
+def status_cell(alerts: list[str]) -> str:
+    """Cellule État d'une ligne : « ⚠️ N » (N = alertes listées dans Alertes), vide sans alerte. Format unique, partagé
+    par editor_frame et with_alerts : alerts_changed compare donc toujours deux valeurs écrites pareil."""
+    return f"{ALERT_MARK} {len(alerts)}" if alerts else ""
 
 
 def _numbered(df: pd.DataFrame) -> pd.DataFrame:
@@ -25,8 +36,10 @@ def _numbered(df: pd.DataFrame) -> pd.DataFrame:
 def editor_frame(items: list[LineItem]) -> pd.DataFrame:
     """Tableau initial de l'étape 2 : colonne État en tête, alertes d'extraction gardées dans une colonne cachée."""
     df = items_to_df(items)
-    df[EXTRACTION_ALERTS] = df[ALERTS]
-    df.insert(0, STATUS, [ALERT_MARK if a else "" for a in df[ALERTS]])
+    df[EXTRACTION_ALERTS] = df[ALERTS]  # brutes : relues par df_to_items
+    alerts = [_unique(str(a).split(SEPARATOR)) for a in df[ALERTS]]  # même dédoublonnage que line_alerts
+    df[ALERTS] = [SEPARATOR.join(a) for a in alerts]
+    df.insert(0, STATUS, [status_cell(a) for a in alerts])
     return _numbered(df)
 
 
@@ -55,14 +68,14 @@ def line_alerts(df: pd.DataFrame, product_warnings: list[list[str]]) -> list[lis
     out: list[list[str]] = []
     for _, row in df.iterrows():
         warnings = next(produced, []) if row_sku(row) else []
-        out.append(list(dict.fromkeys(w for w in warnings if w)))
+        out.append(_unique(warnings))
     return out
 
 
 def with_alerts(df: pd.DataFrame, alerts: list[list[str]]) -> pd.DataFrame:
     """Copie du tableau avec les colonnes État et Alertes recalculées (seules colonnes modifiées)."""
     out = df.copy()
-    out[STATUS] = [ALERT_MARK if a else "" for a in alerts]
+    out[STATUS] = [status_cell(a) for a in alerts]
     out[ALERTS] = [SEPARATOR.join(a) for a in alerts]
     return out
 
@@ -75,14 +88,3 @@ def alerts_changed(df: pd.DataFrame, alerts: list[list[str]]) -> bool:
         for c in (STATUS, ALERTS)
     )
 
-
-def group_alerts(df: pd.DataFrame, alerts: list[list[str]]) -> dict[str, tuple[list[int], list[str]]]:
-    """Cause → (numéros des lignes concernées, SKU sans doublon), dans l'ordre d'apparition."""
-    grouped: dict[str, tuple[list[int], list[str]]] = {}
-    for (_, row), line, msgs in zip(df.iterrows(), range(FIRST_LINE, FIRST_LINE + len(df)), alerts):
-        for msg in msgs:
-            lines, skus = grouped.setdefault(msg, ([], []))
-            lines.append(line)
-            if row_sku(row) not in skus:
-                skus.append(row_sku(row))
-    return grouped

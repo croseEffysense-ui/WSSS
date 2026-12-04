@@ -11,7 +11,7 @@ from converter.breakdown import TypeCount, type_breakdown
 from converter.formats import archive_version, supplier_versions, version_caption
 from converter.model_check import ModelCheck, check_model
 from converter.line_alerts import (
-    ALERTS, STATUS, alerts_changed, apply_editor_edits, editor_frame, group_alerts, line_alerts, with_alerts,
+    ALERTS, STATUS, alerts_changed, apply_editor_edits, editor_frame, line_alerts, with_alerts,
 )
 from converter.models import EXTRACTION_ALERTS, df_to_items
 from converter.normalizer import board_widths, merged_colors, normalize_item
@@ -210,17 +210,20 @@ def _alert_cells(row) -> list[str]:
 
 def _render_lines_editor(lines, key: str) -> None:
     """Étape 2 : tableau éditable des lignes lues. État et Alertes sont calculés (lecture seule) ; Streamlit 1.66 ne
-    colore (pandas Styler) que les colonnes en lecture seule, jamais la ligne entière."""
+    colore (pandas Styler) que les colonnes en lecture seule, jamais la ligne entière. Les alertes ne sont affichées
+    que dans ce tableau : colonne Alertes juste après État (affichage seulement, l'ordre des données ne change pas)."""
     locked = [STATUS, ALERTS, EXTRACTION_ALERTS]
+    order = [STATUS, ALERTS, *(c for c in lines.columns if c not in (STATUS, ALERTS, EXTRACTION_ALERTS))]
     st.data_editor(
         lines.style.apply(_alert_cells, axis=1, subset=[STATUS, ALERTS]),
         num_rows="dynamic",
         width="stretch",
-        hide_index=False,  # numéros de ligne affichés : repris dans le détail des alertes
+        hide_index=False,  # numéros de ligne affichés
         key=key,
+        column_order=order,  # colonne cachée EXTRACTION_ALERTS absente de l'ordre affiché
         disabled=locked,
         column_config=mark_columns({
-            STATUS: st.column_config.TextColumn(width="small", help="⚠️ = ligne à vérifier (détail dans Alertes)"),
+            STATUS: st.column_config.TextColumn(width="small", help="⚠️ N = nombre d'alertes de la ligne (détail dans Alertes)"),
             "SKU": st.column_config.TextColumn(required=True),
             "Description": st.column_config.TextColumn(width="large"),
             "Qté": st.column_config.NumberColumn(min_value=0, step=1, format="%d"),
@@ -232,8 +235,9 @@ def _render_lines_editor(lines, key: str) -> None:
                                                       "Planche : largeur en pouces (ex. 8.25), lue dans « 8.25 x 32 » ; modifiable"),
             "Couleur": st.column_config.TextColumn(help="Couleur lue dans la colonne Couleur du modèle : placée en fin de titre, "
                                                         "prioritaire sur la couleur du nom. Vide = couleur cherchée dans la description."),
-            ALERTS: st.column_config.TextColumn(help="Extraction et normalisation (non modifiables) : corrigez la ligne, "
-                                                     "l'alerte disparaît"),
+            ALERTS: st.column_config.TextColumn(width="large",
+                                                help="Extraction et normalisation (non modifiables) : corrigez la ligne, "
+                                                     "l'alerte disparaît. Cliquez sur la cellule pour lire le texte complet"),
             EXTRACTION_ALERTS: None,  # colonne cachée, relue par df_to_items
         }, disabled=locked, columns=lines.columns),
     )
@@ -380,16 +384,6 @@ def render_convert(choice: str, data: AppData) -> None:
                 + ". Réglage : Paramètres Shopify → Données métier → ✂️ Mots du titre → 🎨 Couleurs.")
 
     _render_type_breakdown(breakdown, units)
-
-    grouped = group_alerts(current, alerts)
-    if grouped:
-        total = sum(len(a) for a in alerts)
-        with st.expander(f"⚠️ {total} alerte(s) à vérifier ({len(grouped)} cause(s) différente(s))", expanded=True):
-            st.caption("Chaque cause est listée une seule fois, avec les lignes du tableau (numéro à gauche), "
-                       "les produits concernés et ce qu'il faut faire.")
-            for msg, (lines, skus) in grouped.items():
-                st.warning(f"{msg}\n\n**Lignes concernées ({len(lines)})** : {', '.join(map(str, lines))}"
-                           f" · **SKU** : {', '.join(skus)}")
 
     st.subheader("Étape 3 · Téléchargez le CSV")
     show_all = st.toggle(f"Afficher les {len(columns)} colonnes du template", value=False)

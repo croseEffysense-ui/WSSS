@@ -1,6 +1,6 @@
 """Étape 2 : modifications de l'éditeur appliquées au tableau, alertes (extraction + normalisation) rattachées aux lignes."""
 from converter.line_alerts import (
-    ALERT_MARK, ALERTS, STATUS, alerts_changed, apply_editor_edits, editor_frame, group_alerts, line_alerts, with_alerts,
+    ALERT_MARK, ALERTS, STATUS, alerts_changed, apply_editor_edits, editor_frame, line_alerts, status_cell, with_alerts,
 )
 from converter.models import EXTRACTION_ALERTS, LineItem, df_to_items
 from converter.normalizer import normalize_item
@@ -32,7 +32,7 @@ def _alerts(df):
 def test_editor_frame_numbers_lines_and_keeps_extraction_alerts():
     df = editor_frame(_items())
     assert list(df.index) == [1, 2]
-    assert df.columns[0] == STATUS and list(df[STATUS]) == ["", ALERT_MARK]
+    assert df.columns[0] == STATUS and list(df[STATUS]) == ["", f"{ALERT_MARK} 1"]
     assert list(df[EXTRACTION_ALERTS]) == ["", "Quantité illisible"]
 
 
@@ -77,14 +77,36 @@ def test_alerts_changed_ignores_added_row_without_alert():
     assert alerts_changed(added, [[], ["X"], ["Y"]])
 
 
-def test_group_alerts_gives_line_numbers_and_unique_skus():
-    df = editor_frame(_items() + [LineItem(sku="DGK-TEE-0013", description="DGK STACKED TEE WHITE", size="XL", qty=1)])
-    grouped = group_alerts(df, [["A"], ["A", "B"], ["A"]])
-    assert grouped == {"A": ([1, 2, 3], ["DGK-TEE-0012", "DGK-TEE-0013"]), "B": ([2], ["DGK-TEE-0013"])}
-
-
 def test_with_alerts_only_changes_computed_columns():
     df = editor_frame(_items())
     out = with_alerts(df, [["A"], []])
-    assert list(out[STATUS]) == [ALERT_MARK, ""] and list(out[ALERTS]) == ["A", ""]
+    assert list(out[STATUS]) == [f"{ALERT_MARK} 1", ""] and list(out[ALERTS]) == ["A", ""]
     assert out.drop(columns=[STATUS, ALERTS]).equals(df.drop(columns=[STATUS, ALERTS]))
+
+
+def test_status_cell_counts_alerts():
+    assert status_cell([]) == ""
+    assert status_cell(["A"]) == "⚠️ 1"
+    assert status_cell(["A", "B", "C"]) == "⚠️ 3"
+
+
+def test_editor_frame_counts_extraction_alerts_without_duplicates():
+    item = LineItem(sku="DGK-TEE-0014", description="DGK STACKED TEE RED", size="S", qty=1, warnings=["A", "A", "", "B"])
+    df = editor_frame([item])
+    assert list(df[STATUS]) == ["⚠️ 2"] and list(df[ALERTS]) == ["A | B"]
+    assert list(df[EXTRACTION_ALERTS]) == ["A | A |  | B"]  # brutes : relues par df_to_items, CSV inchangé
+    assert not alerts_changed(df, line_alerts(df, [["A", "A", "B"]]))  # même compte que line_alerts : pas de rechargement
+
+
+def test_with_alerts_counts_distinct_alerts_and_stays_stable():
+    df = editor_frame(_items())
+    alerts = line_alerts(df, [["X"], ["A", "A", "B"]])
+    out = with_alerts(df, alerts)
+    assert list(out[STATUS]) == ["⚠️ 1", "⚠️ 2"] and list(out[ALERTS]) == ["X", "A | B"]
+    assert not alerts_changed(out, alerts)
+    # run suivant : l'éditeur renvoie le tableau, avec une saisie en attente → pas de rechargement, saisie conservée
+    edited = apply_editor_edits(out, {"edited_rows": {0: {"Qté": 7}}})
+    assert not alerts_changed(edited, alerts) and edited.loc[1, "Qté"] == 7
+    # une alerte de plus ou de moins sur une ligne change le nombre affiché → rechargement
+    assert alerts_changed(out, [["X"], ["A"]])
+    assert list(with_alerts(out, [["X"], ["A"]])[STATUS]) == ["⚠️ 1", "⚠️ 1"]
