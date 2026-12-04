@@ -11,7 +11,7 @@ from typing import Iterable
 
 import pandas as pd
 
-from .normalizer import TAG_NEW
+from .normalizer import TAG_NEW, _fold
 
 # Valeurs imposées par Shopify (non configurables) : propositions des listes déroulantes
 BOOL_COLUMNS = ["Published on online store", "Charge tax", "Requires shipping", "Gift card"]
@@ -39,20 +39,26 @@ def _uniq(values: Iterable[str]) -> list[str]:
     return list(seen)
 
 
+def _sorted_fr(values: Iterable[str]) -> list[str]:
+    """Sans doublon, par ordre alphabétique sans tenir compte de la casse ni des accents (« Élan » parmi les E)."""
+    return sorted(_uniq(values), key=lambda v: (_fold(v), v))
+
+
 def split_tags(value) -> list[str]:
     return _uniq(str(value or "").split(","))
 
 
 def dropdown_options(df: pd.DataFrame, rules: dict, type_mapping: dict, collections: dict, size_charts: dict) -> dict[str, list[str]]:
-    """Propositions par colonne : la configuration d'abord, puis les valeurs déjà présentes (jamais perdues)."""
+    """Propositions par colonne : la configuration d'abord, puis les valeurs déjà présentes (jamais perdues).
+    Vendor et Type sont triés par ordre alphabétique ; les autres listes gardent leur ordre (tailles S, M, L…)."""
     def present(col: str) -> list[str]:
         return _uniq(df[col]) if col in df.columns else []
 
     chart_targets = _uniq(fr for chart in size_charts.values() for fr in chart.values())
     sizes = _uniq([*LETTER_SIZES, *chart_targets])
     opts = {
-        "Vendor": _uniq([*rules.get("brands", []), *present("Vendor")]),
-        "Type": _uniq([*(v for k, v in type_mapping.items() if not k.startswith("_")), *present("Type")]),
+        "Vendor": _sorted_fr([*rules.get("brands", []), *present("Vendor")]),
+        "Type": _sorted_fr([*(v for k, v in type_mapping.items() if not k.startswith("_")), *present("Type")]),
         "Option1 name": _uniq([*OPTION_NAMES, *present("Option1 name")]),
         "Option2 name": _uniq([*OPTION_NAMES, *present("Option2 name")]),
         "Option1 value": _uniq([*sizes, *present("Option1 value")]),

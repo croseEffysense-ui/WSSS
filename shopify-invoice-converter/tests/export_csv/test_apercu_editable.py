@@ -43,11 +43,24 @@ def test_edits_are_written_back_as_csv_text():
 def test_dropdowns_come_from_config_and_keep_current_values():
     df = _df()
     opts = dropdown_options(df, {"brands": ["Baker", "Anti Hero"]}, MAPPING, COLL, {("chaussures", "US"): {"8": "40,5"}})
-    assert opts["Vendor"][:2] == ["Baker", "Anti Hero"] and "DGK" in opts["Vendor"]
+    assert opts["Vendor"] == ["Anti Hero", "Baker", "DGK"]
     assert "T-Shirt" in opts["Type"]
     assert {"Textile", "Skate", "nouveautés"} <= set(opts["Tags"])
     assert "40,5" in opts["Option1 value"] and "M" in opts["Option1 value"]
     assert opts["Status"][0] == "active"
+
+
+def test_vendor_type_sorted_alphabetically():
+    # Casse et accents ignorés ; une valeur présente seulement dans le tableau reste proposée et triée avec les autres
+    df = _df()
+    df.loc[1, "Vendor"] = "Zoo York"
+    df.loc[1, "Type"] = "écharpe"
+    opts = dropdown_options(df, {"brands": ["élan", "Baker", "anti hero", "Baker"]}, {"_doc": "x", "a": "Sweat", "b": "Bonnet"}, COLL, {})
+    assert opts["Vendor"] == ["anti hero", "Baker", "DGK", "élan", "Zoo York"]
+    assert opts["Type"] == ["Bonnet", "écharpe", "Sweat", "T-Shirt"]
+    # Les autres listes gardent leur ordre logique
+    assert opts["Option1 value"][:3] == ["XS", "S", "M"]
+    assert opts["Status"] == ["active", "draft", "archived"]
 
 
 def test_split_tags():
