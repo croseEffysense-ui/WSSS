@@ -11,6 +11,7 @@ import hashlib
 import io
 import re
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Optional
 
@@ -48,20 +49,29 @@ def initials(name: str) -> str:
     return text.upper()
 
 
+def _name_keys(name: str) -> list[str]:
+    """Slugs tirés du nom d'un fournisseur : nom complet, nom sans la précision entre parenthèses, précision seule
+    (« V7 Distribution (V7) » -> v7-distribution-v7, v7-distribution, v7)."""
+    raw = str(name or "")
+    keys = [slugify(raw), slugify(re.sub(r"\(.*?\)", " ", raw)), *(slugify(p) for p in re.findall(r"\((.*?)\)", raw))]
+    return list(dict.fromkeys(k for k in keys if k))
+
+
 def resolve_logo(logo: str, name: str, directory: Path) -> Optional[Path]:
     """Chemin du logo d'un fournisseur, ou None (-> pastille d'initiales).
 
     Ordre : fichier déclaré dans `logo` (nom de fichier seul : un chemin « ../ » est ignoré), puis slug du nom
-    avec une extension standard. Seuls des fichiers existants de `directory` sont renvoyés. Majuscules ignorées
+    avec une extension standard : nom complet, sans la précision entre parenthèses, précision seule (« Village PM (VPM) »
+    -> vpm.png). Enfin, un fichier dont le nom commence pareil, mot entier (« Santa Cruz » -> santa-cruz-shiner.jpg,
+    « V7 Distribution » -> v7.jpg). Seuls des fichiers existants de `directory` sont renvoyés. Majuscules ignorées
     (« Obey.webp » trouvé pour « obey.webp ») : en ligne (Linux), le disque les distingue, pas sous Windows.
     """
     names: list[str] = []
     declared = Path(str(logo or "").strip().replace("\\", "/")).name
     if declared and declared not in (".", ".."):
         names.append(declared)
-    slug = slugify(name)
-    if slug:
-        names += [f"{slug}{ext}" for ext in LOGO_EXTENSIONS]
+    keys = _name_keys(name)
+    names += [f"{key}{ext}" for key in keys for ext in LOGO_EXTENSIONS]
     for file_name in names:
         path = Path(directory) / file_name
         if path.is_file():
@@ -70,7 +80,24 @@ def resolve_logo(logo: str, name: str, directory: Path) -> Optional[Path]:
         files = {p.name.lower(): p for p in Path(directory).iterdir() if p.is_file()}
     except OSError:
         return None
-    return next((files[n.lower()] for n in names if n.lower() in files), None)
+    found = next((files[n.lower()] for n in names if n.lower() in files), None)
+    if found is not None:
+        return found
+    # début de nom commun, mot entier (jamais « van » pour « vans ») : le plus long l'emporte
+    images = {p.stem.lower(): p for p in files.values() if p.suffix.lower() in LOGO_EXTENSIONS}
+    for key in keys:
+        near = [s for s in images if len(s) >= 2 and len(key) >= 2 and (s.startswith(key + "-") or key.startswith(s + "-"))]
+        if near:
+            return images[max(near, key=len)]
+    # faute de frappe sur un nom assez long (« Sante cruz » -> santa-cruz-shiner.jpg) : mêmes mots, presque identiques
+    for key in keys:
+        words = key.split("-")
+        close = [(SequenceMatcher(None, key, "-".join(s.split("-")[: len(words)])).ratio(), s) for s in images
+                 if len(key) >= 6 and len(s.split("-")) >= len(words)]
+        best = max(close, default=(0.0, ""))
+        if best[0] >= 0.85:
+            return images[best[1]]
+    return None
 
 
 def model_cards(doc: dict, profiles: dict[str, list[str]], templates: dict[str, dict]) -> list[ModelCard]:

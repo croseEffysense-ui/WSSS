@@ -130,3 +130,19 @@ def test_tabular_wizard_skips_supplier_screen_and_renumbers():
     text = "vérifiez votre choix à l'écran 3 ; détail à l'écran 5 ; changez le nom (écran 2)"
     assert _screens(pdf, text) == text  # PDF : textes inchangés
     assert _screens(tab, text) == "vérifiez votre choix à l'écran 2 ; détail à l'écran 4 ; changez le nom (écran 1)"
+
+
+def test_tabular_total_is_the_sum_of_the_line_total_column():
+    # tableur avec une colonne « Montant ligne » : total HT calculé, plus de choix « total imprimé » à l'écran Vérification
+    from converter.tabular_builder import evaluate_tabular
+    from converter.tabular_reader import read_table
+    from fixtures.v7_tableur_anonymise import FICHIER_1, v7_mapping, xlsx_bytes
+    from interface.assistant import _column_total
+
+    table = read_table("v7.xlsx", xlsx_bytes(FICHIER_1))
+    ev = evaluate_tabular(table, 0, v7_mapping(), {"source": "tableur"})
+    expected = round(sum(i.total or 0 for i in ev.items), 2)
+    assert expected > 0 and _column_total({"source": "tableur"}, ev) == expected
+    assert _column_total({"source": "pdf"}, ev) is None  # PDF : total imprimé choisi comme avant
+    no_total = evaluate_tabular(table, 0, {k: v for k, v in v7_mapping().items() if k != "total"}, {"source": "tableur"})
+    assert _column_total({"source": "tableur"}, no_total) is None  # sans colonne de total : choix comme avant

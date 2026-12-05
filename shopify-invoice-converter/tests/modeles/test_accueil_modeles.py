@@ -46,6 +46,20 @@ def test_resolve_logo_ignores_case(tmp_path):
     assert found is not None and found.is_file() and found.name.lower() == "logo-v7.jpg"
 
 
+def test_resolve_logo_from_acronym_prefix_or_typo(tmp_path):
+    # noms du Sheet en ligne différents des fichiers : sigle entre parenthèses, début de nom commun, faute de frappe
+    for f in ("vpm.png", "v7.jpg", "santa-cruz-shiner.jpg", "vans-vf-france.png", "adidas.webp"):
+        (tmp_path / f).write_bytes(b"x")
+    found = lambda name: (resolve_logo("", name, tmp_path) or tmp_path).name  # noqa: E731
+    assert found("Village PM (VPM)") == "vpm.png"  # précision entre parenthèses
+    assert found("V7 Distribution (V7)") == "v7.jpg" and found("V7 Distribution") == "v7.jpg"
+    assert found("Santa Cruz") == "santa-cruz-shiner.jpg"  # début du nom du fichier, mots entiers
+    assert found("Sante cruz") == "santa-cruz-shiner.jpg"  # faute de frappe sur un nom assez long
+    # jamais de rapprochement hasardeux : pastille d'initiales
+    for name in ("Van", "Vens", "Adidos", "Santa Monica", "Village", "Inconnu"):
+        assert resolve_logo("", name, tmp_path) is None, name
+
+
 def test_shipped_logo_files_are_real_images_with_a_standard_extension():
     # chaque fichier de assets/logos est lisible et porte son vrai format (un WebP nommé .svg n'est jamais trouvé)
     for path in LOGO_DIR.iterdir():

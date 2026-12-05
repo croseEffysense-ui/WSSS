@@ -49,3 +49,17 @@ def test_size_pattern_schema_and_google_sheet_round_trip():
     back = sheets_to_doc("supplier_formats.json", doc_to_sheets("supplier_formats.json", doc))
     _, templates, problems = formats_from_doc(back)
     assert not problems and templates["VPM"]["size_pattern"] == "letter_code"
+
+
+def test_board_pattern_reads_the_width_of_a_deck_or_complete():
+    # V7 : « SANTA CRUZ COMPLETE 7.50 X 28.25 SEQUENCE HAND MICRO » -> largeur 7.50, dimension retirée du nom
+    assert size_from_text("SANTA CRUZ COMPLETE 7.50 X 28.25 SEQUENCE HAND MICRO", "board") == (
+        "7.50", "SANTA CRUZ COMPLETE SEQUENCE HAND MICRO", None)
+    assert size_from_text("SANTA CRUZ COMPLETE 7.75 X 30.00 SCREAMING HAND", "board")[0] == "7.75"
+    assert size_from_text("Deck 31.7 X 8.125 Logo", "board")[:2] == ("8.125", "Deck Logo")  # ordre inversé
+    assert size_from_text("JEAN 32X34", "board") == ("", "JEAN 32X34", None)  # pas une planche : rien n'est lu
+    size, name, problem = size_from_text("DECK 8.25 X 32 / 8.5 X 32", "board")
+    assert size == "" and "ambiguë" in problem  # deux dimensions : rien n'est deviné
+    # choix explicite seulement : jamais proposé automatiquement (les PDF déjà enregistrés ne changent pas)
+    assert suggest_size_pattern(["SANTA CRUZ COMPLETE 7.50 X 28.25 A", "SANTA CRUZ COMPLETE 7.75 X 30.00 B"]) == ""
+    assert validate_options({"size_pattern": "board"}) == []

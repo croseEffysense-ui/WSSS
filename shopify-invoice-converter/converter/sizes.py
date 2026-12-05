@@ -118,6 +118,9 @@ def size_from_text(text: str, pattern: str) -> tuple[str, str, Optional[str]]:
     Aucune : (« », nom inchangé, None). Plusieurs : (« », nom inchangé, « Taille ambiguë … ») : rien n'est deviné."""
     if pattern not in SIZE_PATTERNS:
         return "", text, None
+    if pattern == BOARD_PATTERN:  # « 7.50 X 28.25 » : la largeur, bornes de planche vérifiées (jamais « 32x34 » d'un jean)
+        width, _, rest, problem = board_dimension(text or "")
+        return (width, _clean_name(rest), None) if width else ("", text, problem)
     found = list(re.finditer(SIZE_PATTERNS[pattern][1], text or "", re.I))
     if not found:
         return "", text, None
@@ -135,7 +138,7 @@ def suggest_size_pattern(descriptions: list[str]) -> str:
     texts = [d for d in descriptions if str(d or "").strip()]
     if not texts:
         return ""
-    for key in SIZE_PATTERNS:
+    for key in (k for k in SIZE_PATTERNS if k != BOARD_PATTERN):  # planche : toujours un choix explicite
         hits = sum(1 for d in texts if size_from_text(d, key)[0])
         if hits >= SIZE_PATTERN_MIN_SHARE * len(texts):
             return key
@@ -190,6 +193,11 @@ def board_dimension(text: str) -> tuple[str, str, str, Optional[str]]:
     width, length, m = found[0]
     rest = re.sub(r"\s{2,}", " ", text[: m.start()] + " " + text[m.end():]).strip()
     return width.replace(",", "."), length.replace(",", "."), rest, None
+
+
+# Motif « planche » de l'écran 4 : largeur lue dans la dimension de la désignation, dimension retirée du nom
+BOARD_PATTERN = "board"
+SIZE_PATTERNS[BOARD_PATTERN] = ("« 7.50 X 28.25 » → largeur 7.50 (planches, skates complets)", BOARD_DIMENSION_RE.pattern)
 
 
 def board_width_ok(value: str) -> bool:

@@ -36,7 +36,8 @@ from converter.quality import (
     orphan_lines, quality_report, saved_match,
 )
 from converter.sizes import (
-    DOC_SIZES, SIZE_PATTERNS, SIZE_SYSTEMS, chart_names, charts_from_doc, preview_sizes, size_pattern_label, suggest_size_pattern,
+    BOARD_PATTERN, DOC_SIZES, SIZE_PATTERNS, SIZE_SYSTEMS, chart_names, charts_from_doc, preview_sizes, size_pattern_label,
+    suggest_size_pattern,
 )
 from converter.table_parser import ROLE_ITEM, mapping_targets
 from converter.tabular_builder import evaluate_file, evaluate_tabular, propose_tabular, tabular_settings
@@ -619,16 +620,24 @@ def _step_sizes(w: dict, ev: Evaluation, templates: dict, raw_descriptions: list
     else:
         examples = list(dict.fromkeys(i.size for i in ev.items if i.size))[:8]
         st.markdown(f"Tailles lues sur la facture : **{', '.join(examples)}**")
-    systems = [FR_SIZES, *SIZE_SYSTEMS]
-    default = w.get("sizes", template.get("size_system") or FR_SIZES)
-    w["sizes"] = st.radio("Ces tailles sont en :", systems, index=systems.index(default) if default in systems else 0, horizontal=True)
-    charts = [NONE, *chart_names(load_json(DOC_SIZES))]
-    default = w.get("chart", template.get("size_chart") or NONE)
-    w["chart"] = st.selectbox(
-        "Tableau de conversion à utiliser quand le type de produit n'est pas reconnu", charts,
-        index=charts.index(default) if default in charts else 0, disabled=w["sizes"] == FR_SIZES,
-        help="Ex. « Chaussures » pour un fournisseur de chaussures.",
-    )
+    # système et tableau de conversion : seulement s'il y a des tailles à convertir (taille dans le nom, sauf largeur de
+    # planche en pouces, ou colonne Taille / grille de tailles) ; sinon tailles FR, rien n'est converti
+    if (w["size_pattern"] and w["size_pattern"] != BOARD_PATTERN) or any(f in ev.mapping for f in ("size", "sizes")):
+        systems = [FR_SIZES, *SIZE_SYSTEMS]
+        default = w.get("sizes", template.get("size_system") or FR_SIZES)
+        w["sizes"] = st.radio("Ces tailles sont en :", systems, index=systems.index(default) if default in systems else 0,
+                              horizontal=True)
+        charts = [NONE, *chart_names(load_json(DOC_SIZES))]
+        default = w.get("chart", template.get("size_chart") or NONE)
+        w["chart"] = st.selectbox(
+            "Tableau de conversion à utiliser quand le type de produit n'est pas reconnu", charts,
+            index=charts.index(default) if default in charts else 0, disabled=w["sizes"] == FR_SIZES,
+            help="Ex. « Chaussures » pour un fournisseur de chaussures.",
+        )
+    else:
+        w["sizes"], w["chart"] = FR_SIZES, NONE
+        if w["size_pattern"] == BOARD_PATTERN:
+            st.caption("🛹 Largeur en pouces : elle devient l'option « Largeur » du CSV, sans conversion.")
     if w["size_pattern"]:
         system = "" if w["sizes"] == FR_SIZES else w["sizes"]
         chart = "" if w["chart"] == NONE else w["chart"]
@@ -755,8 +764,23 @@ def _resolve(w: dict, report: QualityReport, ev: Evaluation) -> None:
                 st.caption(_screens(w, "Changez le nom (écran 2), ou choisissez « nouvelle version » ou « correction » à l'écran 6."))
 
 
+def _column_total(w: dict, ev: Evaluation) -> Optional[float]:
+    """Tableur avec une colonne « Total de la ligne » : total HT = somme de cette colonne (frais compris) ; None sinon."""
+    if _source(w) != SOURCE_TABULAR or "total" not in ev.mapping:
+        return None
+    return round(sum(i.total or 0.0 for i in ev.items) + sum(f.amount for f in fees(ev.analysis)), 2)
+
+
 def _step_check(w: dict, proposal: Proposal, ev: Evaluation, templates: dict, mapping: dict, options: dict) -> QualityReport:
-    printed, label = _total_choice(w, proposal, ev, templates)
+    computed = _column_total(w, ev)
+    if computed is None:
+        printed, label = _total_choice(w, proposal, ev, templates)
+    else:  # tableur : rien à choisir, le total est la somme des lignes du fichier
+        printed, label = computed, ""
+        w.pop("total", None)
+        w.pop("total_fix", None)
+        amount = f"{computed:,.2f} €".replace(",", " ")
+        st.markdown(f"**Total HT** = somme de la colonne « {ev.mapping['total']} » : **{amount}**")
     w["printed"], w["printed_label"] = printed, label
     report = _report(w, proposal, ev, templates, printed)
     items = ev.items
