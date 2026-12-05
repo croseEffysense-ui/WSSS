@@ -59,6 +59,7 @@ STEPS = ["Facture exemple", "Fournisseur", "Tableau des articles", "Tailles", "V
 # le nom se saisit à l'écran 1, sous l'aperçu. Numéros internes des écrans gardés (2 sauté), affichés 1 à 5.
 TAB_STEPS = (1, 3, 4, 5, 6)
 TAB_STEP_1 = "Fichier exemple et fournisseur"
+NAME_EXAMPLES = 5  # noms de produits montrés à l'écran Tailles
 PREVIEW_ROWS = 15  # lignes du fichier montrées dans l'aperçu (écran 1, puis rappel sur chaque écran)
 # ce que contient une colonne, en mots simples (clé interne -> libellé affiché)
 FIELD_CHOICES: dict[str, str] = {
@@ -341,7 +342,7 @@ def _match(w: dict, proposal: Proposal) -> str:
 def _reset_choices(w: dict) -> None:
     """Nouvelle facture exemple déposée : les choix faits sur la précédente sont oubliés."""
     for key in ("fields", "columns", "vat", "vat_other", "name", "total", "sizes", "chart", "mode", "version_label", "extra",
-                "size_pattern", "not_articles", "units_fix", "total_fix", "extra_checks", "single_word",
+                "size_pattern", "not_articles", "units_fix", "total_fix", "extra_checks", "extra_on", "single_word",
                 "sheet", "csv_sep", "header_row", "new_anyway"):
         w.pop(key, None)
 
@@ -602,6 +603,10 @@ def _step_sizes(w: dict, ev: Evaluation, templates: dict, raw_descriptions: list
     """`raw_descriptions` : désignations lues SANS motif de taille (pour proposer un motif et montrer l'aperçu)."""
     template = _base(w, templates)
     suggested = suggest_size_pattern(raw_descriptions)
+    examples = list(dict.fromkeys(d.strip() for d in raw_descriptions if d.strip()))[:NAME_EXAMPLES]
+    if examples:  # noms lus avec les colonnes de l'écran précédent : pour repérer où est écrite la taille
+        st.markdown("**Exemples de noms de produits lus sur la facture :**\n"
+                    + "\n".join(f"- `{d.replace('`', chr(39))}`" for d in examples))
     keys = ["", *SIZE_PATTERNS]
     default = w.get("size_pattern", template.get("size_pattern", suggested))
     w["size_pattern"] = st.radio(
@@ -804,9 +809,12 @@ def _step_check(w: dict, proposal: Proposal, ev: Evaluation, templates: dict, ma
     with st.expander(f"Voir les {len(items)} article(s) lus"):
         st.dataframe(items_to_df(items), width="stretch", hide_index=True)
 
-    st.markdown("**➕ Confirmez avec une 2ᵉ facture de ce fournisseur (recommandé)**")
+    # 2ᵉ facture : zone de dépôt affichée seulement si l'utilisateur le demande
+    w["extra_on"] = st.checkbox("➕ Renforcer ce modèle avec une autre facture ? (facultatif)", value=bool(w.get("extra_on")),
+                                key="wiz-extra-on", help="Le modèle est appliqué à 1 ou 2 autres factures du même "
+                                                         "fournisseur : leurs points graves s'ajoutent aux contrôles.")
     extra = st.file_uploader("Autres factures du même fournisseur (1 ou 2)", type=list(SOURCE_EXTENSIONS[_source(w)]),
-                             accept_multiple_files=True, key="wiz-extra")
+                             accept_multiple_files=True, key="wiz-extra") if w["extra_on"] else None
     w["extra"] = [WizardPdf(f.name, f.getvalue()) for f in (extra or [])][:2]
     for other in w["extra"]:
         if _source(w) == SOURCE_TABULAR:
