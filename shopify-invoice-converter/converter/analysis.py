@@ -1,6 +1,9 @@
 """Analyse complète d'un PDF : essaie toutes les méthodes de lecture, retient la plus cohérente et garde
 la trace de tout (texte, positions, formats testés) pour le mode debug.
 
+Les factures tableur (CSV, XLSX) passent par analyze_file -> analyze_tabular (converter/tabular_reader.py) ; leurs
+lectures sont des « modèles par en-têtes » comme celles des PDF : toute la suite de la chaîne est commune.
+
 Méthodes, de la plus spécifique à la plus générale :
 1. modèles par en-têtes enregistrés (un par fournisseur, reconnu grâce à son texte `match`) ;
 2. en-têtes de tableau reconnus automatiquement (« Quantité », « Prix Net »…) ;
@@ -14,7 +17,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .formats import FIELD_LABELS, TABLE_FIELDS, normalize_label, supplier_in_text
+from .formats import (
+    FIELD_LABELS, SOURCE_EXTENSIONS, SOURCE_LABELS, SOURCE_PDF, TABLE_FIELDS, normalize_label,
+    source_of_file, supplier_in_text, template_source,
+)
 from .models import LineItem
 from .pdf_parser import PdfExtractionError, extract_text, extract_text_plumber, parse_text
 from .table_parser import Line, ParseOptions, TableTrace, extract_pages, pages_text, parse_pages
@@ -68,6 +74,8 @@ class Candidate:
     columns: list[str] = field(default_factory=list)  # formats « fin de ligne »
     supplier_match: bool = False  # le texte `match` du modèle figure dans le PDF
     fees: list[LineItem] = field(default_factory=list)  # lignes de frais retirées (port, livraison…), hors CSV
+    # fichier tableur : (niveau, colonnes ajoutées, colonnes disparues) par rapport au modèle (tabular_reader.signature_level)
+    signature: tuple = ()
 
     @property
     def ok(self) -> int:
@@ -191,13 +199,18 @@ def analyze(
     if skipped:
         a.notes.append(f"{len(skipped)} ligne(s) de frais ignorée(s) (pas des produits) : " + " ; ".join(skipped))
 
+    return _choose(a, choice, versions)
+
+
+def _choose(a: Analysis, choice: str, versions: tuple[str, ...]) -> Analysis:
+    """Lecture retenue : la meilleure (détection automatique), celle du modèle choisi ou la meilleure de ses versions."""
     if choice == AUTO:
         a.chosen = best_candidate(a.candidates)
         if a.chosen is None:
             a.error = (
                 "Aucun article détecté : ni tableau avec en-têtes (Référence, Quantité…) reconnu, ni référence de la "
-                "forme AAA-BBB-1234. Activez 🐞 Mode debug (Paramètres Shopify → Avancé) pour voir ce que contient le PDF et "
-                "enregistrer un modèle pour ce fournisseur."
+                "forme AAA-BBB-1234. Activez 🐞 Mode debug (Paramètres Shopify → Avancé) pour voir ce que contient la facture "
+                "et enregistrer un modèle pour ce fournisseur."
             )
         return a
     a.chosen = best_version(a.candidates, versions) if choice in versions else None
@@ -206,4 +219,99 @@ def analyze(
         a.error = f"Le modèle « {choice} » n'existe plus : choisissez-en un autre."
     elif not a.chosen.items:  # l'écran d'analyse le repère (chosen sans articles) pour proposer une nouvelle version
         a.error = "Aucun article lu avec ce modèle : la facture ne correspond pas à sa mise en page."
+    return a
+
+
+# ----------------------------- Factures tableur (CSV, XLSX) -----------------------------
+def analyze_file(
+    data: bytes,
+    file_name: str,
+    choice: str = AUTO,
+    profiles: Optional[dict[str, list[str]]] = None,
+    templates: Optional[dict[str, dict]] = None,
+    versions: tuple[str, ...] = (),
+) -> Analysis:
+    """Analyse d'un fichier déposé, quel que soit son type : PDF -> analyze (inchangée), CSV / XLSX -> analyze_tabular.
+
+    Seuls les modèles du même type de fichier sont essayés ; un modèle d'un autre type donne un message clair.
+    """
+    templates = templates or {}
+    source = source_of_file(file_name)
+    if source is None:
+        exts = ", ".join(f".{e}" for exts in SOURCE_EXTENSIONS.values() for e in exts)
+        return Analysis(error=f"Type de fichier non accepté : {exts} seulement.")
+    if choice in templates and template_source(templates[choice]) != source:
+        kind = SOURCE_LABELS[template_source(templates[choice])]
+        return Analysis(error=f"Le modèle « {choice} » lit les factures {kind} : ce fichier est un {SOURCE_LABELS[source]}. "
+                              "Choisissez le type de facture correspondant, ou un autre modèle.")
+    same = {k: t for k, t in templates.items() if template_source(t) == source}
+    versions = tuple(v for v in versions if v in same)
+    if source == SOURCE_PDF:
+        return analyze(data, choice, profiles, same, versions)
+    return analyze_tabular(data, file_name, choice, same, versions)
+
+
+def analyze_tabular(
+    data: bytes, file_name: str, choice: str = AUTO, templates: Optional[dict[str, dict]] = None, versions: tuple[str, ...] = (),
+) -> Analysis:
+    """Lit un CSV / XLSX avec chaque modèle tableur, puis avec les en-têtes reconnus automatiquement. Ne lève pas
+    d'exception : voir `Analysis.error`. Fournisseur reconnu = mêmes en-têtes que le modèle, ou son identifiant
+    (n° de TVA…) présent dans le fichier."""
+    from .tabular_reader import (  # import tardif : openpyxl n'est chargé que pour les tableurs
+        SIGNATURE_SAME, TabularError, TabularOptions, comments, find_header_row, guess_mapping, parse_rows, read_table,
+        signature_level,
+    )
+
+    a = Analysis(text_source="fichier tableur")
+    tables: dict[tuple[str, str], object] = {}
+
+    def table(sheet: str = "", sep: str = ""):
+        if (sheet, sep) not in tables:
+            tables[(sheet, sep)] = read_table(file_name, data, sheet, sep)
+        return tables[(sheet, sep)]
+
+    try:
+        default = table()
+    except TabularError as exc:
+        a.error = str(exc)
+        return a
+    a.text = default.text
+    a.notes += default.notes
+    if default.separator:
+        a.notes.append(f"CSV lu avec le séparateur « {default.separator} » ({default.encoding}).")
+    for name, tpl in (templates or {}).items():
+        opts = TabularOptions.from_template(tpl)
+        try:
+            tab = table(opts.sheet, opts.csv_sep)
+        except TabularError as exc:
+            a.notes.append(f"Modèle « {name} » : {exc}")
+            a.candidates.append(Candidate(name, METHOD_TEMPLATE))
+            continue
+        header = find_header_row(tab.rows, tpl["table"], opts.header_row)
+        items, trace = parse_rows(tab, tpl["table"], opts, header)
+        signature = signature_level(tpl.get("headers") or [], tab.headers(header), tpl["table"]) if header is not None else ()
+        match = (bool(signature) and signature[0] == SIGNATURE_SAME and bool(tpl.get("headers"))) or (
+            bool(tpl.get("match")) and supplier_in_text(tpl["match"], tab.text))
+        a.candidates.append(Candidate(name, METHOD_TEMPLATE, items, trace, supplier_match=match, signature=signature))
+    header = find_header_row(default.rows)
+    if header is not None:  # lecture générique : champs devinés d'après les libellés des en-têtes
+        mapping = guess_mapping(default.headers(header), default.rows[header + 1 :])
+        if "qty" in mapping or "sizes" in mapping:
+            items, trace = parse_rows(default, mapping, None, header)
+            a.candidates.append(Candidate(AUTO_TABLE, METHOD_AUTO_TABLE, items, trace))
+
+    skipped: list[str] = []
+    for c in a.candidates:
+        c.items, c.fees = split_non_product_lines(c.items)
+        skipped = skipped or [i.description for i in c.fees]
+    if skipped:
+        a.notes.append(f"{len(skipped)} ligne(s) de frais ignorée(s) (pas des produits) : " + " ; ".join(skipped))
+    a = _choose(a, choice, versions)
+    if a.chosen is not None and a.chosen.trace is not None:
+        a.notes += [f"💬 Commentaire du fichier : {text}" for text in comments(a.chosen.trace)]
+        if a.chosen.trace.problem:
+            a.notes.append(a.chosen.trace.problem)
+    if a.error and a.chosen is None and choice == AUTO:
+        a.error = ("Aucun article détecté dans ce fichier : aucun modèle CSV/XLSX ne le lit et ses en-têtes (Référence, "
+                   "Quantité…) ne sont pas reconnus. Créez un modèle CSV/XLSX pour ce fournisseur depuis l'accueil (➕).")
     return a

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .analysis import METHOD_AUTO_TABLE, METHOD_TEMPLATE, Analysis, best_candidate
+from .formats import SOURCE_TABULAR, template_source
 
 LEVEL_SUCCESS, LEVEL_INFO, LEVEL_WARNING = "success", "info", "warning"
 
@@ -41,6 +42,8 @@ def check_model(choice: str, templates: dict[str, dict], analysis: Analysis) -> 
         return ModelCheck(LEVEL_INFO, "🛡️ Contrôle du fournisseur impossible : aucun texte exploitable dans ce PDF.")
     match = str((templates.get(choice) or {}).get("match") or "").strip()
     chosen = next((c for c in analysis.candidates if c.name == choice), None)
+    if chosen is not None and template_source(templates.get(choice)) == SOURCE_TABULAR:
+        return _check_tabular(choice, templates, analysis, chosen)
     if match and chosen is not None and chosen.supplier_match:
         better = _better_version(choice, templates, analysis, chosen)
         if better is not None:
@@ -79,3 +82,33 @@ def check_model(choice: str, templates: dict[str, dict], analysis: Analysis) -> 
     if best is not None and best.name == choice:
         return ModelCheck(LEVEL_INFO, f"🛡️ **{choice}** n'a pas de n° de TVA : la détection automatique retient aussi ce format pour ce PDF.")
     return ModelCheck(LEVEL_INFO, f"🛡️ **{choice}** n'a pas de n° de TVA pour être vérifié ; aucun autre fournisseur enregistré n'est reconnu.")
+
+
+def _check_tabular(choice: str, templates: dict[str, dict], analysis: Analysis, chosen) -> ModelCheck:
+    """Fichier CSV / XLSX : souvent sans n° de TVA ; le fournisseur est reconnu par les en-têtes de ses colonnes."""
+    tpl = templates[choice]
+    supplier, match = tpl.get("supplier", choice), str(tpl.get("match") or "").strip()
+    level, added, gone = chosen.signature or ("", [], [])
+    diff = " ; ".join(t for t in (f"colonnes disparues : {', '.join(gone)}" if gone else "",
+                                  f"colonnes ajoutées : {', '.join(added)}" if added else "") if t)
+    if chosen.supplier_match:
+        better = _better_version(choice, templates, analysis, chosen)
+        if better is not None:
+            return ModelCheck(LEVEL_WARNING, f"⚠️ C'est bien un fichier **{supplier}**, mais la version v{templates[better].get('version', 1)} "
+                                             f"du modèle le lit mieux ({better_text(analysis, better, chosen)}).", better)
+        how = "mêmes colonnes que le modèle" if level == "same" and tpl.get("headers") else f"identifiant « {match} » trouvé dans le fichier"
+        return ModelCheck(LEVEL_SUCCESS, f"🛡️ Contrôle OK : {how}, c'est bien un fichier **{supplier}**.")
+    others = [c for c in analysis.candidates if c.method == METHOD_TEMPLATE and c.supplier_match
+              and (templates.get(c.name) or {}).get("supplier", c.name) != supplier]
+    other = max(others, key=lambda c: c.score).name if others else None
+    if other:
+        return ModelCheck(LEVEL_WARNING, f"⚠️ Ce fichier ne ressemble pas au modèle **{choice}**"
+                                         + (f" ({diff})" if diff else "") + f". La détection automatique y reconnaît plutôt **{other}**.", other)
+    if level == "compatible" and not tpl.get("headers"):
+        return ModelCheck(LEVEL_INFO, f"🛡️ Le modèle **{choice}** n'a pas de colonnes de référence enregistrées : contrôle limité "
+                                      "aux colonnes qu'il utilise, toutes présentes dans ce fichier.")
+    if level == "compatible":
+        return ModelCheck(LEVEL_INFO, f"🛡️ Les colonnes utilisées par le modèle **{choice}** sont présentes, mais le fichier "
+                                      f"diffère ({diff}). Vérifiez qu'il s'agit bien d'un fichier {supplier}.")
+    return ModelCheck(LEVEL_WARNING, f"⚠️ Ce fichier ne ressemble pas au modèle **{choice}** : "
+                                     + (diff or "ses en-têtes de colonnes sont introuvables") + ".")

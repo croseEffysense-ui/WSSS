@@ -26,7 +26,7 @@ def _advanced_settings() -> None:
         "🐞 Mode debug",
         value=ss.opt_debug,
         key="w_debug",
-        help="Affiche sous le PDF déposé tout ce que l'application en extrait (texte, colonnes, lignes, méthodes testées).",
+        help="Affiche sous la facture déposée tout ce que l'application en extrait (texte, colonnes, lignes, méthodes testées).",
     )
     st.caption("Pour cette session seulement : désactivé à nouveau au rechargement de la page.")
     st.divider()

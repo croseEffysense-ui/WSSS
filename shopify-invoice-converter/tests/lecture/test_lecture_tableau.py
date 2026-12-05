@@ -197,7 +197,9 @@ def test_sheets_template_row_and_old_three_column_sheet():
                                        "Libellé du total", "Libellé des unités", "Disposition des articles",
                                        "Taille dans la désignation", "Lignes ignorées", "Libellés de report de page",
                                        "Contrôles forcés", "Colonnes d'un seul mot", "Totaux de référence", "Version", "Libellé de version",
-                                       "Créée le", "Archivée"]
+                                       "Créée le", "Archivée",
+                                       # modèles tableur : colonnes facultatives ajoutées en fin d'onglet
+                                       "Type de fichier", "Feuille", "Ligne d'en-tête", "Séparateur CSV", "Colonnes du fichier"]
     encore =next(f for f in doc["formats"] if f["name"] == "Encore")
     assert (encore["size_system"], encore["size_chart"]) == ("US", "Chaussures")
     gw.sheets[T_FORMATS] = [["Fournisseur", "Colonnes (ancien modèle)", "Notes"], ["Vans", "Qté, Total", ""]]  # facultatives absentes
@@ -249,7 +251,7 @@ def test_supplier_banner_says_which_template_was_used(fake_pdf):
     assert level == "success" and "**Adidas**" in msg and "adidas France" in msg and tpl is templates["Adidas"]
     other = {"Vans": {"table": {"sku": "Numéro d'Article", "qty": "Quantité Totale"}, "match": "VF FRANCE"}}
     level, msg, tpl = supplier_status(fake_pdf.analyze(b"%PDF", "Vans", {}, other), other)
-    assert level == "info" and "absent de ce PDF" in msg  # modèle choisi à la main
+    assert level == "info" and "absent de ce fichier" in msg  # modèle choisi à la main (texte neutre PDF / tableur)
     level, msg, tpl = supplier_status(fake_pdf.analyze(b"%PDF", fake_pdf.AUTO, {}, {}), {})
     assert level == "warning" and "Aucun modèle fournisseur" in msg and tpl is None
 

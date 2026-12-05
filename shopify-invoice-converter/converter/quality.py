@@ -550,24 +550,43 @@ def saved_match(match: str, *, name: str = "", own: Iterable[str] = (), template
     return match
 
 
-def _supplier_checks(a: Analysis, match: str, name: str, own: Iterable[str], templates: dict[str, dict], replacing: bool) -> list[Check]:
+def _signature_check(headers: list[str], others: dict[str, dict]) -> Check:
+    """Colonnes du fichier tableur : signature enregistrée ; alerte si un autre modèle a exactement les mêmes."""
+    sig = {normalize_label(h) for h in headers if normalize_label(h)}
+    if not sig:
+        return Check("signature", "Colonnes du fichier", STATUS_SERIOUS, "aucun en-tête de colonne lu")
+    twin = next((n for n, t in others.items() if t.get("headers") and {normalize_label(h) for h in t["headers"]} == sig), None)
+    if twin:
+        return Check("signature", "Colonnes du fichier", STATUS_WARNING,
+                     f"mêmes colonnes que le modèle {twin} : sans n° de TVA, la détection automatique ne pourra pas les "
+                     "distinguer (elle retiendra celui qui lit le mieux)")
+    return Check("signature", "Colonnes du fichier", STATUS_OK,
+                 f"{len(sig)} colonnes enregistrées : les fichiers de ce fournisseur seront reconnus par leurs en-têtes")
+
+
+def _supplier_checks(a: Analysis, match: str, name: str, own: Iterable[str], templates: dict[str, dict], replacing: bool,
+                     headers: Optional[list[str]] = None) -> list[Check]:
     checks: list[Check] = []
     others = _others(templates, name, replacing)
     match = match.strip()
+    doc = "ce fichier" if headers is not None else "ce PDF"  # fichier tableur, ou PDF (textes inchangés)
+    if headers is not None:  # fichier tableur : le fournisseur est reconnu par les en-têtes de ses colonnes
+        checks.append(_signature_check(headers, others))
     if not match:
-        checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_WARNING,
-                            "aucun : l'application ne pourra pas vérifier qu'un PDF vient bien de ce fournisseur"))
+        if headers is None:  # fichier tableur : n° de TVA facultatif, la signature des colonnes suffit
+            checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_WARNING,
+                                "aucun : l'application ne pourra pas vérifier qu'un PDF vient bien de ce fournisseur"))
     elif is_own(match, own):
         checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_SERIOUS,
                             f"« {match} » : numéro de TVA Wall Street retrouvé, ce n'est pas celui du fournisseur "
                             "(il ne sera pas enregistré)"))
     elif not supplier_in_text(match, a.text):
-        checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_SERIOUS, f"« {match} » ne figure pas dans ce PDF"))
+        checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_SERIOUS, f"« {match} » ne figure pas dans {doc}"))
     else:
         clash = _vat_clash(match, others)
         checks.append(Check("vat", "N° de TVA du fournisseur", STATUS_SERIOUS if clash else STATUS_OK,
                             f"« {match} » déjà utilisé par le modèle {clash} (il ne sera pas enregistré)" if clash
-                            else f"« {match} » trouvé dans le PDF"))
+                            else f"« {match} » trouvé dans " + ("le fichier" if headers is not None else "le PDF")))
     if not name.strip():
         checks.append(Check("name", "Nom du modèle", STATUS_SERIOUS, "nom du fournisseur requis"))
     elif name.strip().lower() in {n.strip().lower() for n in others}:
@@ -590,6 +609,7 @@ def quality_report(
     declared_units: Optional[int] = None,
     mapping: Optional[dict[str, str]] = None,
     colors: Optional[list[str]] = None,
+    headers: Optional[list[str]] = None,
 ) -> QualityReport:
     """Contrôles avant enregistrement d'un modèle lu sur `analysis` (le PDF exemple lu avec ce modèle).
 
@@ -598,10 +618,11 @@ def quality_report(
     `units_label` = libellé du total d'unités propre au fournisseur (option `units_label` du modèle) ;
     `declared_units` = total d'unités annoncé corrigé à la main par l'utilisateur (remplace celui lu sur la facture) ;
     `mapping` = colonnes du modèle (contrôle des colonnes Taille et Couleur) ; `colors` = écritures connues des couleurs
-    (normalizer.color_reads : couleurs du titre et leurs variantes).
+    (normalizer.color_reads : couleurs du titre et leurs variantes) ; `headers` = en-têtes du fichier tableur exemple
+    (signature qui reconnaît le fournisseur sans n° de TVA).
     """
     own = list(own)
-    return QualityReport([*_supplier_checks(analysis, match, name, own, templates or {}, replacing),
+    return QualityReport([*_supplier_checks(analysis, match, name, own, templates or {}, replacing, headers),
                           *_table_checks(analysis, printed_total, units_label, declared_units),
                           *_column_checks(analysis.items, mapping, colors),
                           *_overflow_checks(analysis, mapping, colors)])

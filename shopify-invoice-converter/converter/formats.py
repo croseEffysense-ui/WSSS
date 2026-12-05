@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from dataclasses import dataclass, field
 from typing import Optional
 
 from .sizes import SIZE_PATTERNS, SIZE_SYSTEMS
@@ -53,16 +54,27 @@ SIZE_LAYOUTS: dict[str, str] = {
     "none": "pas de tailles",
 }
 DECIMALS: dict[str, str] = {"": "automatique", ",": "virgule (1.234,56)", ".": "point (1,234.56)"}
+# Type de fichier lu par un modèle (option `source`) : vide = PDF (tous les modèles existants), « tableur » = CSV / XLSX
+SOURCE_PDF, SOURCE_TABULAR = "pdf", "tableur"
+SOURCE_LABELS: dict[str, str] = {SOURCE_PDF: "PDF", SOURCE_TABULAR: "CSV/XLSX"}
+SOURCE_EXTENSIONS: dict[str, tuple[str, ...]] = {SOURCE_PDF: ("pdf",), SOURCE_TABULAR: ("csv", "xlsx")}
+_TABULAR_WORDS = {"tableur", "csv", "xlsx", "csv xlsx", "excel"}
 # listes de textes (« ; » dans le Google Sheet) ; forced_checks : ancien forçage des contrôles (supprimé), conservé en
 # lecture pour les modèles existants (aller-retour du Sheet sans perte), jamais écrit ni utilisé par l'application ;
 # single_word : en-têtes des colonnes qui n'ont qu'un mot par ligne (« CLR ») : le texte suivant va à la colonne voisine
-LIST_OPTIONS = ("ignore_lines", "page_break_labels", "forced_checks", "single_word")
+LIST_OPTIONS = ("ignore_lines", "page_break_labels", "forced_checks", "single_word",
+                "headers")  # headers : en-têtes du fichier tableur exemple (signature qui reconnaît le fournisseur)
 ITEM_LAYOUTS: dict[str, str] = {
     "": "une ligne par article (référence et quantité sur la même ligne)",
     "stacked": "article sur plusieurs lignes : la référence, puis les quantités et prix sur une ligne suivante",
 }
 TEXT_OPTIONS = ("size_layout", "sku_prefix", "decimal", "total_label", "units_label", "item_layout",
-                "size_pattern")  # size_pattern : taille écrite dans la désignation (sizes.SIZE_PATTERNS)
+                "size_pattern",  # size_pattern : taille écrite dans la désignation (sizes.SIZE_PATTERNS)
+                # modèles tableur : type de fichier, feuille XLSX, n° de la ligne d'en-tête, séparateur CSV
+                "source", "sheet", "header_row", "csv_sep")
+# options des modèles tableur : colonnes rangées en fin d'onglet dans le Sheet (les colonnes existantes ne bougent pas)
+TABULAR_OPTIONS = ("source", "sheet", "header_row", "csv_sep", "headers")
+CSV_SEPARATORS: dict[str, str] = {"": "automatique", ";": "point-virgule ;", ",": "virgule ,", "tab": "tabulation"}
 REFERENCE_KEYS: dict[str, str] = {"lines": "lignes", "units": "unités", "total": "total"}
 # Versions d'un modèle : une ligne par version, même nom de fournisseur. Absents = version 1, non archivée.
 # version : n° (1, 2, 3…) ; version_label : libellé libre (« factures depuis mars 2026 ») ; created : date de création ;
@@ -130,6 +142,17 @@ def supplier_in_text(match: str, text: str) -> bool:
         return True
     fr = _FR_VAT_RE.match(key)
     return bool(fr and fr.group(1) in squashed)
+
+
+def template_source(template: Optional[dict]) -> str:
+    """Type de fichier d'un modèle : SOURCE_TABULAR si `source` vaut « tableur » (ou « CSV », « XLSX »…), sinon SOURCE_PDF."""
+    return SOURCE_TABULAR if normalize_label((template or {}).get("source") or "") in _TABULAR_WORDS else SOURCE_PDF
+
+
+def source_of_file(file_name: str) -> Optional[str]:
+    """Type d'un fichier déposé d'après son extension (« facture.XLSX » -> SOURCE_TABULAR) ; None si non accepté."""
+    ext = str(file_name or "").rsplit(".", 1)[-1].lower() if "." in str(file_name or "") else ""
+    return next((s for s, exts in SOURCE_EXTENSIONS.items() if ext in exts), None)
 
 
 def field_key(text: str) -> Optional[str]:
@@ -282,12 +305,22 @@ def formats_from_doc(doc: dict) -> tuple[dict[str, list[str]], dict[str, dict], 
             profiles[name] = columns
     # Clés : la version actuelle (n° le plus élevé non archivé) garde le nom du fournisseur, les anciennes deviennent
     # « Nom · v1 »… Ordre : version actuelle d'abord, puis les plus récentes (à lecture égale, la détection garde la première).
+    # Fournisseur avec des versions PDF et tableur : la version actuelle de chaque type est la plus récente de ce type ;
+    # le nom seul reste à la version PDF actuelle (clés des modèles PDF inchangées), le tableur actuel devient « Nom · vN ».
     templates: dict[str, dict] = {}
     for rows in versions.values():
         rows.sort(key=lambda r: -r[0])
         supplier = rows[0][1]
-        for i, (version, _, tpl) in enumerate(rows):
-            templates[supplier if i == 0 else version_key(supplier, version)] = {**tpl, "supplier": supplier, "version": version}
+        sources = [template_source(tpl) for _, _, tpl in rows]
+        bare = sources.index(SOURCE_PDF) if SOURCE_PDF in sources else 0
+        mixed = len(set(sources)) > 1
+        # ordre : nom seul d'abord (la détection garde la première à lecture égale), puis les plus récentes
+        for i in [bare, *(j for j in range(len(rows)) if j != bare)]:
+            version, _, tpl = rows[i]
+            current = sources.index(sources[i]) == i  # la plus récente de son type
+            templates[supplier if i == bare else version_key(supplier, version)] = {
+                **tpl, "supplier": supplier, "version": version, **({"current": True} if mixed and current else {}),
+            }
     return profiles, templates, problems
 
 
@@ -358,9 +391,11 @@ def _rows_of(doc: dict, name: str) -> list[dict]:
     return [f for f in doc.get("formats", []) if str(f.get("name", "")).strip().lower() == key and f.get("table")]
 
 
-def current_version(doc: dict, name: str) -> int:
-    """N° de la version actuelle d'un fournisseur (le plus élevé non archivé) ; 0 s'il n'en a aucune."""
-    return max((entry_version(f) for f in _rows_of(doc, name) if not is_archived(f)), default=0)
+def current_version(doc: dict, name: str, source: Optional[str] = None) -> int:
+    """N° de la version actuelle d'un fournisseur (le plus élevé non archivé) ; 0 s'il n'en a aucune.
+    `source` : seulement parmi les versions de ce type de fichier (SOURCE_PDF / SOURCE_TABULAR)."""
+    rows = [f for f in _rows_of(doc, name) if not is_archived(f) and (source is None or template_source(f) == source)]
+    return max((entry_version(f) for f in rows), default=0)
 
 
 def next_version(doc: dict, name: str) -> int:
@@ -387,6 +422,81 @@ def supplier_versions(templates: dict[str, dict]) -> dict[str, list[str]]:
     for key, tpl in templates.items():
         out.setdefault(tpl.get("supplier", key), []).append(key)
     return out
+
+
+def supplier_sources(templates: dict[str, dict], supplier: str) -> list[str]:
+    """Types de fichier lus par les versions d'un fournisseur, PDF d'abord ([] s'il n'a aucun modèle par en-têtes)."""
+    found = {template_source(t) for k, t in templates.items() if t.get("supplier", k) == supplier}
+    return [s for s in SOURCE_LABELS if s in found]
+
+
+def source_versions(templates: dict[str, dict], keys: list[str], source: str) -> list[str]:
+    """Clés des versions `keys` qui lisent ce type de fichier (ordre conservé : version actuelle d'abord)."""
+    return [k for k in keys if template_source(templates.get(k)) == source]
+
+
+def current_key(templates: dict[str, dict], supplier: str, source: str) -> str:
+    """Clé de la version actuelle d'un fournisseur pour un type de fichier (le nom seul s'il n'a qu'un type)."""
+    keys = source_versions(templates, supplier_versions(templates).get(supplier, []), source)
+    return next((k for k in keys if templates[k].get("current")), keys[0] if keys else supplier)
+
+
+# ----------------------------- Fichier déposé sur la carte d'un fournisseur -----------------------------
+DROP_READ, DROP_MISMATCH, DROP_CREATE, DROP_UNSUPPORTED = "lire", "autre_type", "creer", "refus"
+# champs d'une version repris pour créer le premier modèle d'un autre type de fichier : ils décrivent le fournisseur,
+# pas la mise en page (colonnes, options de lecture PDF, total, notes : propres à chaque type, jamais repris)
+IDENTITY_FIELDS = ("match", "default_vendor", "default_type", "size_system", "size_chart", "sku_prefix")
+
+
+@dataclass(frozen=True)
+class DropPlan:
+    """Que faire du fichier déposé sur l'écran d'un fournisseur (calculé sans Streamlit, voir drop_plan)."""
+
+    source: str  # type du fichier déposé (SOURCE_PDF / SOURCE_TABULAR), "" si non accepté
+    action: str  # DROP_READ, DROP_MISMATCH, DROP_CREATE ou DROP_UNSUPPORTED
+    model: str = ""  # lire : version actuelle de ce type ; créer : version dont l'identité est reprise
+    message: str = ""
+    seed: dict = field(default_factory=dict)  # créer : champs repris (IDENTITY_FIELDS renseignés)
+
+
+def identity_fields(template: Optional[dict]) -> dict:
+    """Champs d'une version repris par le premier modèle d'un autre type du même fournisseur (vides écartés)."""
+    t = template or {}
+    return {k: t[k] for k in IDENTITY_FIELDS if _filled(t.get(k))}
+
+
+def drop_plan(templates: dict[str, dict], supplier: str, file_name: str, shown: str = "") -> DropPlan:
+    """Fichier déposé sur l'écran du fournisseur `supplier`, type de facture affiché `shown` :
+    - le fournisseur a un modèle de ce type et c'est le type affiché : lecture normale ;
+    - il en a un, mais un autre type est affiché (changé à la main) : le fichier est gardé, retour proposé ;
+    - il n'en a pas : création proposée, identité reprise de sa version actuelle (PDF d'abord).
+    Le type affiché suit l'extension à chaque dépôt (interface) : seul un changement manuel donne « autre type »."""
+    source = source_of_file(file_name) or ""
+    if not source:
+        return DropPlan("", DROP_UNSUPPORTED, message=f"« {file_name} » n'est ni un PDF, ni un CSV, ni un XLSX.")
+    sources = supplier_sources(templates, supplier)
+    label = SOURCE_LABELS[source]
+    if not sources:  # ancien format « colonnes de fin de ligne » : PDF seulement, nom réservé
+        if source == SOURCE_PDF:
+            return DropPlan(source, DROP_READ, supplier)
+        return DropPlan(source, DROP_UNSUPPORTED, message=f"Le format « {supplier} » ne lit que des PDF. Pour ce fichier "
+                                                          f"{label}, créez un modèle depuis l'accueil (➕ CSV/XLSX).")
+    if source in sources:
+        if (shown or source) == source:
+            return DropPlan(source, DROP_READ, current_key(templates, supplier, source))
+        return DropPlan(source, DROP_MISMATCH, current_key(templates, supplier, source),
+                        f"Le fichier déposé ({file_name}) est un {label} : les modèles {SOURCE_LABELS.get(shown, shown)} "
+                        "ne peuvent pas le lire.")
+    base = current_key(templates, supplier, sources[0])
+    seed = identity_fields(templates.get(base))
+    if source == SOURCE_TABULAR:  # un fichier CSV/XLSX n'a pas de n° de TVA : il est reconnu par ses colonnes
+        seed.pop("match", None)
+    return DropPlan(source, DROP_CREATE, base, f"{supplier} n'a pas encore de modèle {label}.", seed)
+
+
+def attach_choices(templates: dict[str, dict]) -> list[str]:
+    """Fournisseurs (modèles par en-têtes) auxquels rattacher un fichier inconnu, par ordre alphabétique."""
+    return sorted(supplier_versions(templates), key=lambda s: normalize_label(s))
 
 
 def version_caption(template: dict, current: bool = False) -> str:
@@ -470,6 +580,10 @@ def template_options(entry: dict) -> dict:
     out: dict = {}
     for key in TEXT_OPTIONS:
         value = str(entry.get(key) or "").strip()
+        if key == "source" and value and normalize_label(value) in ({"pdf"} | _TABULAR_WORDS):
+            value = SOURCE_TABULAR if template_source(entry) == SOURCE_TABULAR else ""  # PDF : rien d'écrit (modèles existants)
+        elif key == "header_row" and re.fullmatch(r"\d+(?:\.0+)?", value):
+            value = str(int(float(value)))  # « 3.0 » lu dans le Sheet -> « 3 »
         if value:
             out[key] = value.lower() if key in ("size_layout", "item_layout", "size_pattern") else value
     for key in LIST_OPTIONS:
@@ -494,6 +608,12 @@ def validate_options(entry: dict) -> list[str]:
         errors.append(f"motif de taille « {opts['size_pattern']} » inconnu (permis : vide, {', '.join(SIZE_PATTERNS)})")
     if opts.get("decimal", "") not in DECIMALS:
         errors.append(f"séparateur décimal « {opts['decimal']} » inconnu (permis : vide, « , » ou « . »)")
+    if opts.get("source", SOURCE_TABULAR) != SOURCE_TABULAR:
+        errors.append(f"type de fichier « {opts['source']} » inconnu (permis : vide = PDF, « tableur » = CSV/XLSX)")
+    if opts.get("header_row") and not (opts["header_row"].isdigit() and int(opts["header_row"]) >= 1):
+        errors.append(f"ligne d'en-tête « {opts['header_row']} » illisible (un n° de ligne : 1, 2, 3…)")
+    if opts.get("csv_sep", "") not in CSV_SEPARATORS:
+        errors.append(f"séparateur CSV « {opts['csv_sep']} » inconnu (permis : vide, « ; », « , » ou « tab »)")
     if opts.get("size_layout") in ("pairs", "column") and not str((entry.get("table") or {}).get("sizes") or "").strip():
         errors.append("tailles en colonne : indiquez l'en-tête de la colonne « Tailles / Quantités »")
     headers = {t for f, label in (entry.get("table") or {}).items() for t in

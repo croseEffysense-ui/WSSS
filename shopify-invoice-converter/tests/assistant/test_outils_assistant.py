@@ -117,3 +117,16 @@ def test_wizard_mapping_rules():
     assert any("plusieurs colonnes" in e for e in errors)  # une quantité, une seule colonne
     _, errors = _mapping({"fields": {"Produit": "description"}}, proposal)
     assert errors  # sans quantité ni référence + prix : modèle invalide (validate_table)
+
+
+def test_tabular_wizard_skips_supplier_screen_and_renumbers():
+    # tableur : pas d'écran « Fournisseur » (aucun n° de TVA) ; écrans affichés 1 à 5, textes « écran N » renumérotés
+    from interface.assistant import _neighbour, _screen_no, _screens, _steps
+    pdf, tab = {"source": "pdf"}, {"source": "tableur"}
+    assert _steps(pdf) == (1, 2, 3, 4, 5, 6) and _steps(tab) == (1, 3, 4, 5, 6)
+    assert _neighbour(tab, 1, 1) == 3 and _neighbour(tab, 3, -1) == 1 and _neighbour(pdf, 1, 1) == 2
+    assert _neighbour(tab, 6, 1) == 6  # dernier écran : on y reste
+    assert [_screen_no(tab, s) for s in (1, 2, 3, 4, 5, 6)] == [1, 1, 2, 3, 4, 5]
+    text = "vérifiez votre choix à l'écran 3 ; détail à l'écran 5 ; changez le nom (écran 2)"
+    assert _screens(pdf, text) == text  # PDF : textes inchangés
+    assert _screens(tab, text) == "vérifiez votre choix à l'écran 2 ; détail à l'écran 4 ; changez le nom (écran 1)"

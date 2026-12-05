@@ -20,7 +20,7 @@ ROLE_ICONS = {
 
 def render_debug(a: Analysis, key: str) -> None:
     """Panneau de debug complet pour une analyse de PDF. `key` rend les widgets uniques par document."""
-    st.subheader("🐞 Debug · ce que l'application lit dans ce PDF")
+    st.subheader("🐞 Debug · ce que l'application lit dans cette facture")
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Pages", len(a.pages) or "?")
     m2.metric("Mots positionnés", sum(len(line.words) for page in a.pages for line in page))
@@ -146,16 +146,16 @@ def supplier_status(a: Analysis, templates: dict[str, dict]) -> tuple[str, str, 
     chosen = a.chosen
     template = templates.get(chosen.name) if chosen and chosen.method == METHOD_TEMPLATE else None
     if template and chosen.supplier_match:
-        return "success", f"🏷️ Modèle fournisseur utilisé : **{chosen.name}** — reconnu grâce à « {template['match']} » dans le PDF.", template
+        return "success", f"🏷️ Modèle fournisseur utilisé : **{chosen.name}** — reconnu grâce à « {template['match']} » dans le fichier.", template
     if template:
-        reason = f"son identifiant « {template['match']} » est absent de ce PDF" if template.get("match") else "il n'a pas d'identifiant"
+        reason = f"son identifiant « {template['match']} » est absent de ce fichier" if template.get("match") else "il n'a pas d'identifiant"
         return "info", f"🏷️ Modèle fournisseur utilisé : **{chosen.name}** (choisi dans la liste ; {reason}).", template
     if chosen:
         return "warning", (
-            f"🏷️ **Aucun modèle fournisseur** ne correspond à ce PDF : il a été lu avec « {chosen.name} ». "
+            f"🏷️ **Aucun modèle fournisseur** ne correspond à ce fichier : il a été lu avec « {chosen.name} ». "
             "Créez-en un depuis l'accueil (« ➕ Créer un nouveau modèle ») pour que ses prochaines factures soient reconnues."
         ), None
-    return "warning", "🏷️ **Aucun modèle fournisseur** ne correspond à ce PDF. Créez-en un depuis l'accueil (➕).", None
+    return "warning", "🏷️ **Aucun modèle fournisseur** ne correspond à ce fichier. Créez-en un depuis l'accueil (➕).", None
 
 
 def render_supplier_section(a: Analysis, templates: dict[str, dict]) -> None:

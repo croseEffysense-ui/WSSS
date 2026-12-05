@@ -7,7 +7,7 @@ from converter.analysis import AUTO_TABLE, METHOD_AUTO_TABLE, METHOD_TAIL, METHO
 from stockage.config import LOGO_DIR, load_json
 from converter.formats import formats_from_doc, keep_logos, upsert_template
 from converter.logos import (
-    KIND_PROFILE, KIND_TEMPLATE, THUMB_SIZE, initials, logo_thumbnail, model_cards, resolve_logo, slugify,
+    KIND_PROFILE, KIND_TEMPLATE, LOGO_EXTENSIONS, THUMB_SIZE, initials, logo_thumbnail, model_cards, resolve_logo, slugify,
 )
 from converter.model_check import LEVEL_INFO, LEVEL_SUCCESS, LEVEL_WARNING, check_model
 from converter.models import LineItem
@@ -34,6 +34,24 @@ def test_resolve_logo_declared_then_slug_then_none(tmp_path):
     (tmp_path / "sub").mkdir()
     assert resolve_logo("../logo-x.png", "Inconnu", tmp_path / "sub") is None
     assert resolve_logo("..", "Inconnu", tmp_path) is None
+
+
+def test_resolve_logo_ignores_case(tmp_path):
+    # en ligne (Linux), « Obey.WEBP » n'est pas « obey.webp » : la recherche ignore les majuscules
+    (tmp_path / "Obey.WEBP").write_bytes(b"x")
+    (tmp_path / "Logo-V7.JPG").write_bytes(b"x")
+    found = resolve_logo("", "Obey", tmp_path)
+    assert found is not None and found.is_file() and found.name.lower() == "obey.webp"
+    found = resolve_logo("logo-v7.jpg", "Autre nom", tmp_path)
+    assert found is not None and found.is_file() and found.name.lower() == "logo-v7.jpg"
+
+
+def test_shipped_logo_files_are_real_images_with_a_standard_extension():
+    # chaque fichier de assets/logos est lisible et porte son vrai format (un WebP nommé .svg n'est jamais trouvé)
+    for path in LOGO_DIR.iterdir():
+        assert path.suffix.lower() in LOGO_EXTENSIONS, path.name
+        with Image.open(path) as img:
+            assert img.format.lower() in {"png", "jpeg", "webp"} and img.size[0] > 0, path.name
 
 
 def test_shipped_logos_all_resolve_and_render_at_fixed_size():
@@ -65,6 +83,21 @@ def test_model_cards_follow_config_order_and_skip_invalid():
     assert [c.name for c in cards] == ["Zeta", "Alpha", "Mid"] and problems
     assert [c.kind for c in cards] == [KIND_PROFILE, KIND_TEMPLATE, KIND_TEMPLATE]
     assert cards[0].logo == "zeta.png" and cards[1].logo == ""
+
+
+def test_model_cards_show_file_types():
+    # badges de la carte : PDF par défaut (modèles existants), CSV/XLSX pour un modèle tableur, les deux si mélangés
+    doc = {"formats": [
+        {"name": "Pdf seul", "table": {"sku": "Réf", "qty": "Qté"}},
+        {"name": "Mixte", "table": {"sku": "Réf", "qty": "Qté"}},
+        {"name": "Mixte", "table": {"sku": "Code produit", "qty": "Quantité livrée"}, "source": "tableur", "version": 2},
+        {"name": "Tableur", "table": {"sku": "Code", "qty": "Qté"}, "source": "tableur"},
+    ]}
+    profiles, templates, problems = formats_from_doc(doc)
+    cards = {c.name: c for c in model_cards(doc, profiles, templates)}
+    assert not problems
+    assert cards["Pdf seul"].sources == ("pdf",) and cards["Tableur"].sources == ("tableur",)
+    assert cards["Mixte"].sources == ("pdf", "tableur") and cards["Mixte"].versions == 2
 
 
 def test_shipped_config_gives_one_card_per_supplier():

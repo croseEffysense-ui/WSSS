@@ -84,6 +84,7 @@ def init_session() -> None:
         if ss.page == ANALYZE:
             ss.page = SUPPLIERS_PAGE
     ss.setdefault("model_version", "")  # version imposée du modèle (clé) ; vide = automatique (celle qui lit le mieux)
+    ss.setdefault("model_source", "")  # type de facture du modèle ouvert (formats.SOURCE_LABELS) ; vide = le premier
     ss.setdefault("preloaded_pdf", None)
 
 

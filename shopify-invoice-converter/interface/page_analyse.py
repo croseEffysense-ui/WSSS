@@ -6,9 +6,13 @@ from datetime import date
 
 import streamlit as st
 
-from converter.analysis import AUTO, METHOD_TEMPLATE, Analysis, analyze
+from converter.analysis import AUTO, METHOD_TEMPLATE, Analysis, analyze_file
 from converter.breakdown import TypeCount, type_breakdown
-from converter.formats import archive_version, supplier_versions, version_caption
+from converter.formats import (
+    DROP_CREATE, DROP_MISMATCH, DROP_UNSUPPORTED, SOURCE_EXTENSIONS, SOURCE_LABELS, SOURCE_TABULAR, DropPlan,
+    archive_version, attach_choices, current_key, drop_plan, source_of_file, source_versions, supplier_sources,
+    supplier_versions, version_caption,
+)
 from converter.model_check import ModelCheck, check_model
 from converter.line_alerts import (
     ALERTS, STATUS, alerts_changed, apply_editor_edits, editor_frame, line_alerts, with_alerts,
@@ -44,9 +48,55 @@ PREVIEW_COLUMNS = [
 
 @st.cache_data(show_spinner=False)
 def _analyze(file_bytes: bytes, choice: str, profiles: dict[str, list[str]], templates: dict[str, dict],
-             versions: tuple[str, ...] = ()) -> Analysis:
-    """Analyse complète du PDF (toutes méthodes + traces pour le mode debug), mise en cache par contenu."""
-    return analyze(file_bytes, choice, profiles, templates, versions)
+             versions: tuple[str, ...] = (), file_name: str = "facture.pdf") -> Analysis:
+    """Analyse complète de la facture (toutes méthodes + traces pour le mode debug), mise en cache par contenu.
+    PDF ou tableur selon l'extension de `file_name` (converter/analysis.py : analyze_file)."""
+    return analyze_file(file_bytes, file_name, choice, profiles, templates, versions)
+
+
+def model_source(choice: str, templates: dict[str, dict]) -> str:
+    """Type de facture affiché pour le fournisseur choisi : celui retenu à l'écran, sinon le premier qu'il lit."""
+    sources = supplier_sources(templates, choice)
+    if ss.get("model_source") in sources:
+        return ss.model_source
+    return sources[0] if sources else ""
+
+
+def _model_versions(choice: str, templates: dict[str, dict]) -> tuple[str, list[str]]:
+    """(clé de la version actuelle, clés des versions) du fournisseur pour le type de facture affiché."""
+    source = model_source(choice, templates)
+    keys = supplier_versions(templates).get(choice, [])
+    if not source:
+        return choice, keys
+    return current_key(templates, choice, source), source_versions(templates, keys, source)
+
+
+def _pick_source(choice: str, templates: dict[str, dict]) -> None:
+    """Type de facture changé à la main : la version redevient automatique ; la facture déposée est gardée (si elle est
+    de l'autre type, l'écran propose d'y revenir : drop_plan, DROP_MISMATCH)."""
+    ss.model_source, ss.model_version = ss[f"source-{choice}"], ""
+    ss.pop("source_note", None)
+
+
+def _set_source(choice: str, source: str, templates: dict[str, dict]) -> None:
+    """Type de facture imposé par le fichier : sélecteur « Type de facture » mis à jour s'il existe (avant son affichage)."""
+    ss.model_source, ss.model_version = source, ""
+    if source in supplier_sources(templates, choice):
+        ss[f"source-{choice}"] = source
+
+
+def _dropped(choice: str, templates: dict[str, dict]) -> None:
+    """Facture déposée : le type de facture suit son extension (modifiable ensuite avec le sélecteur)."""
+    upload = ss.get("invoice")
+    source = source_of_file(upload.name) if upload is not None else None
+    if not source or choice == AUTO:
+        return
+    switched = len(supplier_sources(templates, choice)) > 1 and source != model_source(choice, templates)
+    _set_source(choice, source, templates)
+    if switched:
+        ss.source_note = (choice, f"🔁 Type de facture : **{SOURCE_LABELS[source]}** (d'après le fichier déposé).")
+    else:
+        ss.pop("source_note", None)
 
 
 # ----------------------------- Modèle choisi : versions et contrôle -----------------------------
@@ -62,6 +112,52 @@ def _archive_version(name: str, version: int) -> None:
         ss.model_version = ""
     except (OSError, ValueError, StorageError) as exc:
         ss.archive_error = f"Archivage impossible : {exc}"
+
+
+def _create_from_file(base: str, pdf: WizardPdf, source: str) -> None:
+    """« ➕ Créer le modèle CSV/XLSX de X avec ce fichier » : l'assistant s'ouvre à l'écran 1 (aperçu, ligne d'en-tête)
+    avec ce fichier ; l'identité du fournisseur est reprise de la version `base` (vide : nouveau fournisseur)."""
+    start_wizard(base, pdf, f"Premier modèle {SOURCE_LABELS[source]}" if base else "", source, step=1)
+    ss.model = WIZARD
+
+
+def _render_missing_model(choice: str, pdf: WizardPdf, plan: DropPlan, templates: dict[str, dict]) -> None:
+    """Fournisseur sans modèle du type du fichier déposé : création proposée, pré-remplie ; rien n'est bloqué."""
+    label = SOURCE_LABELS[plan.source]
+    with st.container(border=True):
+        c_icon, c_title = st.columns([1, 6], vertical_alignment="center")
+        c_icon.image(card_symbol("TABLEUR" if plan.source == SOURCE_TABULAR else "PDF"), width="stretch")
+        c_title.markdown(f"### {plan.message}")
+        kept = ["nom", "logo"] + [w for k, w in (("match", "n° de TVA"), ("default_vendor", "marque"),
+                                                  ("default_type", "famille"), ("size_system", "tailles"),
+                                                  ("sku_prefix", "préfixe des SKU")) if k in plan.seed]
+        st.markdown(f"Le fichier **{pdf.name}** reste déposé. Créez son modèle {label} en une fois : "
+                    f"{', '.join(kept)} sont repris de son modèle actuel ; les colonnes sont lues dans le fichier.")
+        st.button(f"➕ Créer le modèle {label} de {choice} avec ce fichier", type="primary", key="create-other-type",
+                  on_click=_create_from_file, args=(plan.model, pdf, plan.source))
+        st.caption(f"Le modèle sera une nouvelle version de **{choice}** : une seule carte, avec ses deux types de fichier. "
+                   "Les modèles existants ne changent pas.")
+        st.button("🔍 Essayer plutôt la détection automatique sur ce fichier", key="try-auto", on_click=pick_model,
+                  args=(templates, AUTO))
+
+
+def _render_attach(pdf: WizardPdf, templates: dict[str, dict], generic: bool) -> None:
+    """Détection automatique : tableur reconnu par aucun modèle. Rattachement à un fournisseur existant (nouvelle version
+    de son modèle) ou nouveau fournisseur ; la lecture générique reste affichée dessous."""
+    with st.container(border=True):
+        st.markdown("🧩 **Aucun modèle CSV/XLSX ne reconnaît ce fichier.** Créez son modèle pour qu'il soit reconnu la "
+                    "prochaine fois" + (" ; la lecture générique ci-dessous est à vérifier." if generic else "."))
+        c_pick, c_attach = st.columns([3, 2], vertical_alignment="bottom")
+        suppliers = attach_choices(templates)
+        name = c_pick.selectbox(
+            "Rattacher à un fournisseur existant", suppliers, index=None, placeholder="Choisir un fournisseur…",
+            format_func=lambda s: f"{s} · {' + '.join(SOURCE_LABELS[t] for t in supplier_sources(templates, s))}",
+            key="attach-supplier")
+        base = current_key(templates, name, (supplier_sources(templates, name) or [SOURCE_TABULAR])[0]) if name else ""
+        c_attach.button("➕ Créer son modèle CSV/XLSX avec ce fichier", type="primary", width="stretch", disabled=not name,
+                        key="attach-create", on_click=_create_from_file, args=(base, pdf, SOURCE_TABULAR))
+        st.button("➕ Nouveau fournisseur avec ce fichier", key="attach-new", on_click=_create_from_file,
+                  args=("", pdf, SOURCE_TABULAR))
 
 
 def _edit_model(name: str, pdf_name: str, data: bytes, version_label: str = "") -> None:
@@ -88,7 +184,7 @@ def _render_unread(used: str, pdf: WizardPdf, templates: dict[str, dict], other_
     """Échec total (aucun article lu) : explication, nouvelle version mise en avant, autres pistes en secondaire."""
     with st.container(border=True):
         st.markdown("### 🧩 Ce modèle ne reconnaît pas cette facture")
-        st.markdown(f"Le modèle **{templates[used].get('supplier', used)}** n'a trouvé aucun article dans ce PDF. "
+        st.markdown(f"Le modèle **{templates[used].get('supplier', used)}** n'a trouvé aucun article dans ce fichier. "
                     "Le plus souvent, le fournisseur a changé la mise en page de ses factures.")
         st.markdown("**Que faire ?** Créez une nouvelle version du modèle à partir de cette facture. L'assistant s'ouvre "
                     "avec la facture déjà chargée et vous guide colonne par colonne.")
@@ -122,9 +218,17 @@ def render_model_header(choice: str, cards, templates: dict[str, dict]) -> None:
     c_logo.image(logo_image(card.name, card.logo) if card else card_symbol("AUTO"), width="stretch")
     c_name.subheader(f"Modèle : {choice}")
     c_back.button("← Changer de modèle", width="stretch", on_click=back_home, key="back-home")
-    versions = supplier_versions(templates).get(choice, [])
+    sources = supplier_sources(templates, choice)
+    if len(sources) > 1:  # fournisseur avec des modèles PDF et CSV/XLSX : le type de facture se choisit ici
+        st.segmented_control("Type de facture", sources, format_func=SOURCE_LABELS.get, required=True,
+                             # type déjà fixé par le dépôt (_set_source) : pas de valeur par défaut en plus
+                             default=None if f"source-{choice}" in ss else model_source(choice, templates),
+                             key=f"source-{choice}", on_change=_pick_source,
+                             args=(choice, templates), help="Le dépôt ci-dessous accepte les fichiers de ce type ; "
+                                                            "les versions proposées sont celles de ce type.")
+    current, versions = _model_versions(choice, templates)
     if len(versions) > 1:
-        _render_versions(choice, versions, templates)
+        _render_versions(current, versions, templates)
 
 
 def _render_versions(choice: str, versions: list[str], templates: dict[str, dict]) -> None:
@@ -133,7 +237,7 @@ def _render_versions(choice: str, versions: list[str], templates: dict[str, dict
         ss.model_version = ""
     options = ["", *versions]
     labels = {"": "Automatique : la version qui lit le mieux la facture",
-              **{k: version_caption(templates[k], current=k == choice) for k in versions}}
+              **{k: version_caption(templates[k], current=k == choice) for k in versions}}  # choice = version actuelle
     c_pick, c_manage = st.columns([3, 2], vertical_alignment="bottom")
     pick = c_pick.selectbox("Version du modèle", options, index=options.index(ss.model_version), format_func=labels.get,
                             help="Un fournisseur qui change la présentation de ses factures a plusieurs versions de son modèle : "
@@ -259,7 +363,7 @@ def _render_overview(lines: int, handles: int, units: int, declared: int | None,
     m5.metric("Alertes", alerts, delta="à vérifier" if alerts else "aucune", delta_color="inverse" if alerts else "off",
               border=True)
     if declared is None:
-        st.caption(f"🔢 Total d'unités de la facture non trouvé dans le PDF : vérifiez à la main qu'il vaut {units}.")
+        st.caption(f"🔢 Total d'unités non trouvé dans la facture : vérifiez à la main qu'il vaut {units}.")
     elif declared == units:
         st.success(f"🔢 Total d'unités rapproché : {units} lues = {declared} annoncées par la facture.")
     else:
@@ -268,7 +372,11 @@ def _render_overview(lines: int, handles: int, units: int, declared: int | None,
 
 def render_convert(choice: str, data: AppData) -> None:
     templates, columns = data.templates, data.columns
-    upload = st.file_uploader("Facture / BL fournisseur (PDF)", type=["pdf"], key="invoice")
+    # dépôt libre (PDF, CSV, XLSX) pour tout fournisseur : le type de facture suit l'extension du fichier (_dropped)
+    source = model_source(choice, templates) if choice != AUTO else ""
+    types = [e for exts in SOURCE_EXTENSIONS.values() for e in exts]
+    upload = st.file_uploader(f"Facture / BL fournisseur ({', '.join(t.upper() for t in types)})", type=types, key="invoice",
+                              on_change=_dropped, args=(choice, templates))
     if upload is not None:  # gardée en session : survit au passage par l'accueil ou les Paramètres
         ss.preloaded_pdf = WizardPdf(upload.name, upload.getvalue())
     elif ss.get("preloaded_pdf"):  # facture reprise (assistant ou autre page) : le dépôt ci-dessus est vide
@@ -277,17 +385,36 @@ def render_convert(choice: str, data: AppData) -> None:
         c_drop.button("🗑️ Retirer cette facture", width="stretch", on_click=_drop_pdf, key="drop-pdf")
     pdf = ss.get("preloaded_pdf")  # la facture déposée ci-dessus, ou celle reprise de l'assistant
     if not pdf:
-        st.info("👆 Déposez un PDF pour commencer. Le fichier reste sur cette session et n'est pas conservé.")
+        st.info("👆 Déposez la facture pour commencer. Le fichier reste sur cette session et n'est pas conservé.")
         return
 
-    versions = supplier_versions(templates).get(choice, [])
+    if choice != AUTO:  # fichier sans modèle de son type chez ce fournisseur, ou autre type choisi à la main
+        plan = drop_plan(templates, choice, pdf.name, source)
+        if plan.action == DROP_CREATE:
+            _render_missing_model(choice, pdf, plan, templates)
+            return
+        if plan.action in (DROP_MISMATCH, DROP_UNSUPPORTED):
+            c_text, c_back = st.columns([4, 1.4], vertical_alignment="center")
+            c_text.info(f"ℹ️ {plan.message}")
+            if plan.action == DROP_MISMATCH:
+                c_back.button(f"↩️ Revenir sur {SOURCE_LABELS[plan.source]}", width="stretch", key="back-source",
+                              on_click=_set_source, args=(choice, plan.source, templates))
+            return
+        note = ss.get("source_note")
+        if note and note[0] == choice:
+            st.caption(note[1])
+    if choice != AUTO:  # fournisseur avec deux types de facture : la version actuelle du type affiché
+        choice, versions = _model_versions(choice, templates)
+    else:
+        versions = []
     forced = ss.model_version if ss.model_version in versions else ""
     try:
-        with st.spinner("Analyse du PDF…"):
+        with st.spinner("Analyse de la facture…"):
             if forced:  # version imposée
-                analysis = _analyze(pdf.data, forced, data.profiles, templates)
+                analysis = _analyze(pdf.data, forced, data.profiles, templates, file_name=pdf.name)
             else:  # version automatique : la meilleure lecture parmi les versions du modèle
-                analysis = _analyze(pdf.data, choice, data.profiles, templates, tuple(versions) if len(versions) > 1 else ())
+                analysis = _analyze(pdf.data, choice, data.profiles, templates, tuple(versions) if len(versions) > 1 else (),
+                                    file_name=pdf.name)
     except Exception as exc:  # noqa: BLE001 - dernier filet de sécurité UI
         log.error("Erreur inattendue pendant l'analyse de %s : %s", pdf.name, exc, exc_info=True)
         st.error(f"Erreur inattendue pendant l'analyse : {exc}")
@@ -298,6 +425,9 @@ def render_convert(choice: str, data: AppData) -> None:
     unread = bool(analysis.error) and analysis.chosen is not None and not analysis.chosen.items and used in templates
     if analysis.error and not unread:
         st.error(analysis.error)
+    if choice == AUTO and source_of_file(pdf.name) == SOURCE_TABULAR \
+            and not (analysis.chosen and analysis.chosen.method == METHOD_TEMPLATE):
+        _render_attach(pdf, templates, generic=not analysis.error)  # lecture générique affichée dessous
     if len(versions) > 1 and not analysis.error:
         st.caption(f"📑 Facture lue avec la version **{version_caption(templates[used], current=used == choice)}** du modèle"
                    + (" (choisie automatiquement)." if not forced else "."))
@@ -333,6 +463,9 @@ def render_convert(choice: str, data: AppData) -> None:
         f"Format utilisé : **{chosen.name}** ({chosen.describe()}) · Modifiez une cellule en double-cliquant, "
         "ajoutez une ligne avec ➕ en bas, supprimez en cochant la ligne puis 🗑️."
     )
+    for note in analysis.notes:  # commentaires écrits dans un fichier tableur (« POUR ELIOT ») : jamais dans le CSV
+        if note.startswith("💬"):
+            st.info(note)
     if size_system:
         st.caption(f"📏 Tailles **{size_system}** converties en tailles françaises (réglage du modèle"
                    + (f", tableau par défaut « {size_chart} »" if size_chart else "") + ").")

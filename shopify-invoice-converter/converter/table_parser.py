@@ -1046,31 +1046,45 @@ def _build_items(
                 last = w
     item.description = " ".join(desc)
     if opts.size_pattern and not pairs and not item.size:
-        # taille écrite dans la désignation (motif choisi dans le modèle) : lue, puis retirée du nom ; jamais devinée
-        size, name, problem = size_from_text(item.description, opts.size_pattern)
-        if size:
-            item.size, item.description = size, name
-        elif problem:
-            item.warnings.append(problem)
+        apply_size_pattern(item, opts.size_pattern)
 
-    tol = lambda total: max(0.05, 0.005 * abs(total))  # noqa: E731
-    if item.unit_price_net is None and item.unit_price_gross is not None:  # un seul prix d'achat sur la facture
-        item.unit_price_net = item.unit_price_gross
-        if item.qty and item.total is not None and abs(item.qty * item.unit_price_gross - item.total) > tol(item.total):
-            item.unit_price_net = round(item.total / item.qty, 2)  # remise appliquée : coût réel = Total / Qté
     owner = {id(w): column_of(columns, w) for w in anchor.words}  # un mot = une seule colonne (texte jamais sous Qté)
     cells_row = {c.label: " ".join(w.text for w in anchor.words if owner[id(w)] is c) for c in columns}
     if pairs:
         cells_row["→ Tailles lues"] = ", ".join(f"{decode_size(code)} ×{q}" for code, q, _ in pairs)
     trace.cells.append(cells_row)
-    if item.qty <= 0 and not pairs:
+    check_amounts(item, bool(pairs))
+    return size_variants(item, pairs)
+
+
+# Fin de lecture d'un article, commune aux PDF et aux fichiers tableur (converter/tabular_reader.py)
+def apply_size_pattern(item: LineItem, pattern: str) -> None:
+    """Taille écrite dans la désignation (motif choisi dans le modèle) : lue, puis retirée du nom ; jamais devinée."""
+    size, name, problem = size_from_text(item.description, pattern)
+    if size:
+        item.size, item.description = size, name
+    elif problem:
+        item.warnings.append(problem)
+
+
+def check_amounts(item: LineItem, has_sizes: bool = False) -> None:
+    """PU Net déduit s'il manque, puis alertes de quantité et de calcul (Qté × PU Net ≈ Total)."""
+    tol = lambda total: max(0.05, 0.005 * abs(total))  # noqa: E731
+    if item.unit_price_net is None and item.unit_price_gross is not None:  # un seul prix d'achat sur la facture
+        item.unit_price_net = item.unit_price_gross
+        if item.qty and item.total is not None and abs(item.qty * item.unit_price_gross - item.total) > tol(item.total):
+            item.unit_price_net = round(item.total / item.qty, 2)  # remise appliquée : coût réel = Total / Qté
+    if item.qty <= 0 and not has_sizes:
         item.warnings.append("Quantité absente ou nulle")
     if item.qty and item.unit_price_net is not None and item.total is not None:
         if abs(item.qty * item.unit_price_net - item.total) > tol(item.total):
             item.warnings.append("Qté × PU Net ≠ Total")
+
+
+def size_variants(item: LineItem, pairs: list[tuple[str, int, list]]) -> list[LineItem]:
+    """Un article -> une ligne par taille de sa répartition (taille, qté, mots lus) ; l'article seul sans répartition."""
     if not pairs:
         return [item]
-
     split_total = sum(q for _, q, _ in pairs)
     out = []
     for code, q, _ in pairs:

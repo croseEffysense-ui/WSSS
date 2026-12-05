@@ -16,6 +16,7 @@ from typing import Optional
 
 from PIL import Image, ImageDraw, ImageFont
 
+from .formats import SOURCE_LABELS, SOURCE_PDF, template_source
 from .normalizer import slugify
 
 LOGO_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
@@ -34,6 +35,7 @@ class ModelCard:
     kind: str
     logo: str = ""  # nom de fichier déclaré dans la config (peut être vide)
     versions: int = 1  # versions utilisables du modèle (non archivées)
+    sources: tuple[str, ...] = (SOURCE_PDF,)  # types de fichier lus (formats.SOURCE_LABELS) : badges de la carte
 
 
 def initials(name: str) -> str:
@@ -50,7 +52,8 @@ def resolve_logo(logo: str, name: str, directory: Path) -> Optional[Path]:
     """Chemin du logo d'un fournisseur, ou None (-> pastille d'initiales).
 
     Ordre : fichier déclaré dans `logo` (nom de fichier seul : un chemin « ../ » est ignoré), puis slug du nom
-    avec une extension standard. Seuls des fichiers existants de `directory` sont renvoyés.
+    avec une extension standard. Seuls des fichiers existants de `directory` sont renvoyés. Majuscules ignorées
+    (« Obey.webp » trouvé pour « obey.webp ») : en ligne (Linux), le disque les distingue, pas sous Windows.
     """
     names: list[str] = []
     declared = Path(str(logo or "").strip().replace("\\", "/")).name
@@ -63,7 +66,11 @@ def resolve_logo(logo: str, name: str, directory: Path) -> Optional[Path]:
         path = Path(directory) / file_name
         if path.is_file():
             return path
-    return None
+    try:  # même nom à la casse près
+        files = {p.name.lower(): p for p in Path(directory).iterdir() if p.is_file()}
+    except OSError:
+        return None
+    return next((files[n.lower()] for n in names if n.lower() in files), None)
 
 
 def model_cards(doc: dict, profiles: dict[str, list[str]], templates: dict[str, dict]) -> list[ModelCard]:
@@ -71,10 +78,12 @@ def model_cards(doc: dict, profiles: dict[str, list[str]], templates: dict[str, 
     par fournisseur, quel que soit son nombre de versions ; logo pris sur n'importe laquelle de ses lignes."""
     suppliers: dict[str, str] = {}  # minuscules -> nom de la version actuelle (= clé du modèle)
     counts: dict[str, int] = {}
+    sources: dict[str, set[str]] = {}  # fournisseur -> types de fichier de ses versions
     for key, tpl in templates.items():
         supplier = tpl.get("supplier", key)
         suppliers.setdefault(supplier.lower(), supplier)
         counts[supplier] = counts.get(supplier, 0) + 1
+        sources.setdefault(supplier, set()).add(template_source(tpl))
     logos: dict[str, str] = {}
     for entry in doc.get("formats", []):
         logo = str(entry.get("logo") or "").strip()
@@ -89,7 +98,8 @@ def model_cards(doc: dict, profiles: dict[str, list[str]], templates: dict[str, 
             continue
         seen.add(name.lower())
         kind = KIND_TEMPLATE if name in templates else KIND_PROFILE
-        cards.append(ModelCard(name, kind, logos.get(name.lower(), ""), counts.get(name, 1)))
+        kinds = tuple(s for s in SOURCE_LABELS if s in sources.get(name, {SOURCE_PDF}))  # PDF d'abord
+        cards.append(ModelCard(name, kind, logos.get(name.lower(), ""), counts.get(name, 1), kinds))
     return cards
 
 
@@ -127,6 +137,103 @@ def symbol_image(symbol: str, size: tuple[int, int] = THUMB_SIZE) -> bytes:
     draw.ellipse((x0, y0, x0 + diameter, y0 + diameter), fill="#e9ecef")
     draw.text((size[0] / 2, size[1] / 2), symbol, fill="#495057", font=_font(diameter // (2 if len(symbol) <= 2 else 4)), anchor="mm")
     return _png(img)
+
+
+# ----------------------------- Pictogrammes des cartes d'action -----------------------------
+# Dessinés ici (aucun fichier image, aucune police) : feuille à coin plié commune, rouge = PDF, vert = tableur,
+# loupe = détection automatique, médaillon « + » = création. Fond blanc et marge des logos fournisseurs : même rendu
+# en thème clair et sombre.
+ICON_AUTO, ICON_PDF, ICON_TABULAR = "auto", "pdf", "tableur"
+_ICON_SCALE = 4  # dessin 4 fois plus grand puis réduit : bords lissés
+_INK, _EDGE, _FOLD, _TEXT_LINE = "#343a40", "#adb5bd", "#dee2e6", "#ced4da"
+_PDF_RED, _GREEN, _GREEN_DARK, _GREEN_PALE, _LENS = "#c92a2a", "#2f9e44", "#2b8a3e", "#ebfbee", "#d0ebff"
+
+
+def _sheet(draw: ImageDraw.ImageDraw, x: float, y: float, w: float, h: float, t: int) -> float:
+    """Feuille blanche à coin supérieur droit plié ; renvoie la taille du pli."""
+    fold = w * 0.3
+    draw.polygon([(x, y), (x + w - fold, y), (x + w, y + fold), (x + w, y + h), (x, y + h)], fill="white", outline=_EDGE,
+                 width=t)
+    draw.polygon([(x + w - fold, y), (x + w - fold, y + fold), (x + w, y + fold)], fill=_FOLD, outline=_EDGE, width=t)
+    return fold
+
+
+def _text_lines(draw: ImageDraw.ImageDraw, x: float, y: float, widths: tuple[float, ...], gap: float, t: int) -> None:
+    for n, w in enumerate(widths):
+        draw.rounded_rectangle((x, y + n * gap, x + w, y + n * gap + t * 2), radius=t, fill=_TEXT_LINE)
+
+
+def _letters_pdf(draw: ImageDraw.ImageDraw, x: float, y: float, gh: float, t: int) -> None:
+    """« PDF » tracé avec des formes (lisible sans police) ; lettres de hauteur gh."""
+    gw, gap = gh * 0.62, gh * 0.22
+    # P : jambage + boucle haute
+    draw.rounded_rectangle((x, y, x + gw, y + gh * 0.6), radius=min(gw, gh * 0.6) * 0.48, outline="white", width=t)
+    draw.rectangle((x, y, x + t, y + gh), fill="white")
+    # D : jambage + panse
+    x += gw + gap
+    draw.rounded_rectangle((x, y, x + gw, y + gh), radius=gw * 0.48, outline="white", width=t)
+    draw.rectangle((x, y, x + t, y + gh), fill="white")
+    # F : jambage + deux barres
+    x += gw + gap
+    draw.rectangle((x, y, x + t, y + gh), fill="white")
+    draw.rectangle((x, y, x + gw * 0.95, y + t), fill="white")
+    draw.rectangle((x, y + gh * 0.45, x + gw * 0.75, y + gh * 0.45 + t), fill="white")
+
+
+def _plus_medallion(draw: ImageDraw.ImageDraw, cx: float, cy: float, r: float) -> None:
+    """Petit « + » blanc sur disque foncé, cerclé de blanc pour se détacher de la feuille."""
+    draw.ellipse((cx - r * 1.18, cy - r * 1.18, cx + r * 1.18, cy + r * 1.18), fill="white")
+    draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=_INK)
+    arm, bar = r * 0.55, max(2.0, r * 0.2)
+    draw.rectangle((cx - arm, cy - bar, cx + arm, cy + bar), fill="white")
+    draw.rectangle((cx - bar, cy - arm, cx + bar, cy + arm), fill="white")
+
+
+def action_icon(kind: str, plus: bool = False, size: tuple[int, int] = THUMB_SIZE) -> bytes:
+    """Pictogramme d'une carte d'action (ICON_AUTO, ICON_PDF, ICON_TABULAR), au format des logos fournisseurs.
+    `plus` : médaillon « + » des cartes de création. Tout autre `kind` donne la feuille seule."""
+    s = _ICON_SCALE
+    big = (size[0] * s, size[1] * s)
+    img = Image.new("RGB", big, "white")
+    draw = ImageDraw.Draw(img)
+    h = big[1] * (1 - 2 * THUMB_MARGIN)
+    w = h * 0.78
+    extra = w * 0.28 if (plus or kind == ICON_AUTO) else 0.0  # loupe ou médaillon : débordent à droite
+    x, y = (big[0] - w - extra) / 2, (big[1] - h) / 2
+    t = max(2, round(h * 0.025))  # épaisseur des traits
+    fold = _sheet(draw, x, y, w, h, t)
+    pad = w * 0.14
+    if kind == ICON_PDF:
+        _text_lines(draw, x + pad, y + fold * 0.55, (w * 0.38, w * 0.3), h * 0.09, t)
+        _text_lines(draw, x + pad, y + h * 0.78, (w * 0.62, w * 0.45), h * 0.09, t)
+        band = (x - w * 0.14, y + h * 0.4, x + w * 0.8, y + h * 0.68)
+        draw.rounded_rectangle(band, radius=t * 2, fill=_PDF_RED)
+        gh = (band[3] - band[1]) * 0.56
+        _letters_pdf(draw, band[0] + (band[2] - band[0] - gh * 2.3) / 2, band[1] + (band[3] - band[1] - gh) / 2, gh,
+                     max(2, round(gh * 0.2)))
+    elif kind == ICON_TABULAR:
+        gx0, gy0, gx1, gy1 = x + pad, y + fold + pad * 0.5, x + w - pad, y + h - pad
+        rows, cols = 5, 3
+        ch, cw = (gy1 - gy0) / rows, (gx1 - gx0) / cols
+        draw.rectangle((gx0, gy0, gx0 + cw, gy1), fill=_GREEN_PALE)  # première colonne (références)
+        draw.rectangle((gx0, gy0, gx1, gy0 + ch), fill=_GREEN_DARK)  # ligne d'en-tête
+        for r in range(rows + 1):
+            draw.line((gx0, gy0 + r * ch, gx1, gy0 + r * ch), fill=_GREEN, width=t)
+        for c in range(cols + 1):
+            draw.line((gx0 + c * cw, gy0, gx0 + c * cw, gy1), fill=_GREEN, width=t)
+    elif kind == ICON_AUTO:
+        _text_lines(draw, x + pad, y + fold * 0.55, (w * 0.4, w * 0.32), h * 0.09, t)
+        _text_lines(draw, x + pad, y + fold + h * 0.08, (w * 0.7, w * 0.6, w * 0.66, w * 0.5), h * 0.09, t)
+        r, ring = w * 0.3, w * 0.075
+        cx, cy = x + w * 0.78, y + h * 0.66
+        hx, hy = cx + r * 1.55, cy + r * 1.55  # manche à 45° vers le bas à droite
+        draw.line((cx + r * 0.7, cy + r * 0.7, hx, hy), fill=_INK, width=round(ring * 1.4))
+        draw.ellipse((hx - ring * 0.7, hy - ring * 0.7, hx + ring * 0.7, hy + ring * 0.7), fill=_INK)
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=_LENS, outline=_INK, width=round(ring))
+        draw.arc((cx - r * 0.62, cy - r * 0.62, cx + r * 0.62, cy + r * 0.62), 200, 260, fill="white", width=round(ring * 0.6))
+    if plus:
+        _plus_medallion(draw, x + w, y + h * 0.84, h * 0.16)  # dans la marge basse, jamais coupé
+    return _png(img.resize(size, Image.LANCZOS))
 
 
 def logo_thumbnail(path: Optional[Path], name: str, size: tuple[int, int] = THUMB_SIZE) -> bytes:

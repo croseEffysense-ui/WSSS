@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Mapping, Optional, Protocol
 
 from converter.formats import (
-    LIST_OPTIONS, TEXT_OPTIONS, VERSION_FIELDS, columns_from_text, columns_to_text, entry_version, is_archived,
+    LIST_OPTIONS, TABULAR_OPTIONS, TEXT_OPTIONS, VERSION_FIELDS, columns_from_text, columns_to_text, entry_version, is_archived,
     reference_to_text, table_from_text, table_to_text, template_options,
 )
 from converter.sizes import DOC_SIZES, SIZE_SYSTEMS
@@ -66,8 +66,13 @@ _OPTION_HEADERS = {
     "size_pattern": "Taille dans la désignation", "ignore_lines": "Lignes ignorées",
     "page_break_labels": "Libellés de report de page", "forced_checks": "Contrôles forcés",
     "single_word": "Colonnes d'un seul mot",
+    # modèles tableur (CSV / XLSX) : colonnes facultatives, vides pour les modèles PDF
+    "source": "Type de fichier", "sheet": "Feuille", "header_row": "Ligne d'en-tête", "csv_sep": "Séparateur CSV",
+    "headers": "Colonnes du fichier",
 }
 assert set(_OPTION_HEADERS) == {*TEXT_OPTIONS, *LIST_OPTIONS}  # garde-fou : chaque option a son en-tête
+# options des modèles PDF (ordre historique des colonnes) ; celles des modèles tableur viennent en fin d'onglet
+_BASE_OPTIONS = [k for k in (*TEXT_OPTIONS, *LIST_OPTIONS) if k not in TABULAR_OPTIONS]
 
 # Onglet -> colonnes : clé interne -> en-tête de la ligne 1, dans l'ordre d'écriture. L'ordre dans le Sheet est libre ;
 # à la lecture, l'en-tête est reconnu sans tenir compte des majuscules, accents et espaces, et la clé interne
@@ -82,8 +87,9 @@ SHEET_COLUMNS: dict[str, dict[str, str]] = {
     T_FORMATS: {"name": "Fournisseur", "columns": "Colonnes (ancien modèle)", "notes": "Notes", "match": "Identifiant",
                 "table": "En-têtes", "size_system": "Système de tailles", "size_chart": "Tableau de tailles",
                 "default_vendor": "Marque par défaut", "default_type": "Type par défaut", "logo": "Logo",
-                **{k: _OPTION_HEADERS[k] for k in (*TEXT_OPTIONS, *LIST_OPTIONS)}, "reference": "Totaux de référence",
-                "version": "Version", "version_label": "Libellé de version", "created": "Créée le", "archived": "Archivée"},
+                **{k: _OPTION_HEADERS[k] for k in _BASE_OPTIONS}, "reference": "Totaux de référence",
+                "version": "Version", "version_label": "Libellé de version", "created": "Créée le", "archived": "Archivée",
+                **{k: _OPTION_HEADERS[k] for k in TABULAR_OPTIONS}},
     T_SIZES: {"chart": "Tableau", "system": "Système", "from": "Taille d'origine", "to": "Taille FR"},
     T_SCORES: {"pseudo": "Pseudo", "score": "Score", "date": "Date"},  # records du mini-jeu, partagés par l'équipe
 }
@@ -141,8 +147,9 @@ LEGACY_SHEET_SCHEMAS: dict[str, list[str]] = {
 LEGACY_SHEET_OPTIONAL: dict[str, list[str]] = {
     "product_types": ["size_chart"],
     "supplier_formats": ["match", "table", "size_system", "size_chart", "default_vendor", "default_type", "logo",
-                         *TEXT_OPTIONS, *LIST_OPTIONS, "reference",  # options facultatives des modèles (formats.py)
-                         *VERSION_FIELDS],  # versions d'un modèle : n°, libellé, date de création, archivée (« oui »)
+                         *_BASE_OPTIONS, "reference",  # options facultatives des modèles (formats.py)
+                         *VERSION_FIELDS,  # versions d'un modèle : n°, libellé, date de création, archivée (« oui »)
+                         *TABULAR_OPTIONS],  # modèles tableur : type de fichier, feuille, ligne d'en-tête…
 }
 LEGACY_DOC_SHEETS: dict[str, list[str]] = {
     DOC_RULES: ["brands", "colors", "product_types", "settings", "title_ignore"],
@@ -374,8 +381,13 @@ def _format_cells(f: Mapping) -> list[str]:
     return [f.get("name", ""), columns_to_text(f.get("columns", [])), f.get("notes", ""), f.get("match", ""),
             table_to_text(f.get("table") or {}), f.get("size_system", ""), f.get("size_chart", ""),
             f.get("default_vendor", ""), f.get("default_type", ""), f.get("logo", ""),
-            *(str(f.get(k) or "") for k in TEXT_OPTIONS), *(" ; ".join(f.get(k) or []) for k in LIST_OPTIONS),
-            reference_to_text(f.get("reference") or {}), *_version_cells(f)]
+            *(_option_cell(f, k) for k in _BASE_OPTIONS), reference_to_text(f.get("reference") or {}), *_version_cells(f),
+            *(_option_cell(f, k) for k in TABULAR_OPTIONS)]
+
+
+def _option_cell(f: Mapping, key: str) -> str:
+    """Cellule d'une option : texte, ou liste séparée par « ; »."""
+    return " ; ".join(f.get(key) or []) if key in LIST_OPTIONS else str(f.get(key) or "")
 
 
 def _settings(records: list[dict[str, str]]) -> dict[str, str]:

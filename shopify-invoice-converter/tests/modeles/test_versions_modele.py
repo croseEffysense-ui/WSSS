@@ -99,7 +99,9 @@ def test_sheet_round_trip_with_versions():
     doc = {"formats": [V1, {**V2, "archived": True}, OTHER]}
     sheet = doc_to_sheets("supplier_formats.json", doc)["Modèles de facture"]
     header = sheet[0]
-    assert header[-4:] == ["Version", "Libellé de version", "Créée le", "Archivée"]
+    # les versions, puis les colonnes des modèles tableur (ajoutées en fin d'onglet)
+    assert header[-9:] == ["Version", "Libellé de version", "Créée le", "Archivée", "Type de fichier", "Feuille",
+                           "Ligne d'en-tête", "Séparateur CSV", "Colonnes du fichier"]
     row2 = dict(zip(header, sheet[2]))
     assert (row2["Version"], row2["Libellé de version"], row2["Créée le"], row2["Archivée"]) == ("2", "factures depuis mars 2026", "2026-03-02", "oui")
     assert dict(zip(header, sheet[1])).get("Version", "") == ""  # version 1 : cellule vide, comme les modèles existants
@@ -151,3 +153,17 @@ def test_new_version_does_not_clash_with_its_own_supplier():
     r = quality_report(a, match="DE160705175", name="Carhartt WIP", templates=templates)
     assert r.get("vat").status == "serious" and r.get("name").status == "serious"  # sans choix : jamais en silence
     assert not r.can_save  # nom d'un fournisseur existant sans nouvelle version / correction : prérequis manquant
+
+
+def test_sheet_round_trip_with_tabular_model():
+    # modèle CSV/XLSX : type, feuille, ligne d'en-tête, séparateur et signature reviennent à l'identique du Sheet
+    from stockage.sources import doc_to_sheets, sheets_to_doc
+    tab = {"name": "Carhartt WIP", "table": {"sku": "Code", "qty": "Qté livrée"}, "match": "", "source": "tableur",
+           "sheet": "Feuil1", "header_row": "3", "csv_sep": ";", "headers": ["Code", "Qté livrée", "Remise"], "version": 3,
+           "notes": ""}
+    doc = {"formats": [V1, tab]}
+    sheet = doc_to_sheets("supplier_formats.json", doc)["Modèles de facture"]
+    assert dict(zip(sheet[0], sheet[1])).get("Type de fichier", "") == ""  # modèle PDF : colonnes vides
+    assert dict(zip(sheet[0], sheet[2]))["Colonnes du fichier"] == "Code ; Qté livrée ; Remise"
+    back = sheets_to_doc("supplier_formats.json", doc_to_sheets("supplier_formats.json", doc))
+    assert formats_from_doc(back)[1] == formats_from_doc(doc)[1]
