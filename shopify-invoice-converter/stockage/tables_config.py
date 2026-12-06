@@ -6,7 +6,7 @@ from __future__ import annotations
 import pandas as pd
 
 from converter.formats import (
-    MAX_COLUMNS, TABLE_FIELDS, entry_version, field_key, is_archived, normalize_label, validate_format, validate_table,
+    TABLE_FIELDS, entry_version, is_archived, normalize_label, validate_table,
 )
 from converter.sizes import DOC_SIZES, SIZE_SYSTEMS, size_key, validate_charts
 
@@ -81,29 +81,6 @@ def validate_size_charts(df: pd.DataFrame) -> tuple[list[dict], list[str]]:
     ]
     rows = [r for r in rows if any(r.values())]
     return rows, validate_charts(rows)
-
-
-FORMAT_COLUMNS = [f"Colonne {i}" for i in range(1, MAX_COLUMNS + 1)]
-
-
-def validate_formats(df: pd.DataFrame) -> tuple[list[dict], list[str]]:
-    """Tableau éditable (name, Colonne 1..N, notes) -> (formats à enregistrer, erreurs)."""
-    formats: list[dict] = []
-    errors: list[str] = []
-    names: set[str] = set()
-    for n, (_, r) in enumerate(df.iterrows(), start=1):
-        name, notes = _cell(r.get("name")), _cell(r.get("notes"))
-        labels = [_cell(r.get(c)) for c in FORMAT_COLUMNS]
-        columns = [field_key(lb) or lb.lower() for lb in labels if lb]  # cases vides ignorées : l'ordre reste celui de lecture
-        if not (name or columns or notes):
-            continue  # ligne vide
-        errors += [f"Ligne {n} : {e}" for e in validate_format(name, columns)]
-        if name:
-            if name.lower() in names:
-                errors.append(f"Ligne {n} : fournisseur « {name} » en double")
-            names.add(name.lower())
-        formats.append({"name": name, "columns": columns, "notes": notes})
-    return formats, errors
 
 
 def validate_templates(df: pd.DataFrame) -> tuple[list[dict], list[str]]:

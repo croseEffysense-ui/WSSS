@@ -126,7 +126,7 @@ shopify-invoice-converter/
 
 **`sources.py`** ⚠️ *composant sensible* — Interface unique `ConfigStore` (`load`, `save`, `refresh`, `description`, `url`). `LocalJsonStore` (écriture atomique). `SHEET_COLUMNS` (clé interne → en-tête français) / `SHEET_SCHEMAS` / `SHEET_OPTIONAL` / `DOC_SHEETS` : un onglet par objet ; un onglet peut alimenter plusieurs documents (Types de produits → règles, Type Shopify, collections ; Marques → règles, collections). Listes dans une cellule : « ; ». `LEGACY_*` : ancien format (13 onglets anglais), lu, détecté par `detect_format`, jamais écrit (sauf les records). `sheets_to_doc` / `doc_to_sheets` / `docs_to_sheets` : conversions **pures** document ↔ onglets (ordre des colonnes libre, en-têtes sans casse ni accents, ancien nom anglais accepté). `SheetsStore` : cache mémoire à TTL (30 s, une lecture groupée), `format` détecté, création et pré-remplissage des onglets manquants (jamais dans un Sheet à l'ancien format, alors en lecture seule), réécriture des seuls onglets modifiés (onglets partagés recalculés avec les autres documents relus du cache). `GSpreadGateway` : accès réel, chaque étape journalisée, erreurs traduites par `explain_google_error`. `build_store(secrets, env, local)` : choix de la source.
 
-**`tables_config.py`** — Fonctions pures des tableaux éditables : `validate_size_charts`, `validate_formats`, `validate_templates`, `clean_list`, `text_df`, `sort_section` (« Trier A → Z » ; jamais les familles, dont l'ordre décide de la détection).
+**`tables_config.py`** — Fonctions pures des tableaux éditables : `validate_size_charts`, `validate_templates`, `clean_list`, `text_df`, `sort_section` (« Trier A → Z » ; jamais les familles, dont l'ordre décide de la détection).
 
 **`fiches_config.py`** — Fonctions pures des écrans du Catalogue produits, sans changer le format de stockage : `families_from_docs` / `docs_from_families` (une fiche par famille = règle de `product_types` + Type Shopify + collections du type), `brands_from_docs` / `docs_from_brands` (marque + `by_brand`), `apply_collection_list` (renommage et suppression propagés), `new_type_key` (code généré depuis le nom, jamais modifié ensuite), `move_family`, `family_problems` / `keyword_conflicts` / `brand_problems` (contrôles), `chart_usage` / `rename_chart`, `collection_usage`, `try_designation` (essai avec `normalize_item`), `KIND_CHOICES` (variantes en langage courant), noms des écrans (`SCREEN_*`, repris par `config_health`). Ce qui n'est pas modifié est rendu tel quel (ordre, valeur texte ou liste, réglages orphelins) : testé par aller-retour (`tests/configuration/test_fiches.py`).
 
@@ -157,7 +157,7 @@ Navigation par `st.session_state` (pas de multipage) : `ss.page` = accueil, anal
 | `product_type_mapping.json` | `type_key` → Product Type Shopify **exact** (vide = alerte) |
 | `collections.json` | `allowed` (liste blanche), `by_type_key` et `by_brand` (collections ajoutées dans `Tags`) |
 | `size_conversions.json` | `charts` : lignes (`chart`, `system`, `from`, `to`) |
-| `supplier_formats.json` | `formats` : modèles par en-têtes (`table`, `match`, options, versions, `logo`) ou formats « fin de ligne » (`columns`) |
+| `supplier_formats.json` | `formats` : modèles par en-têtes (`table`, `match`, options, versions, `logo`) ou formats « fin de ligne » (`columns`, méthode historique : plus éditables dans l'interface, encore lus s'ils sont présents) |
 
 ---
 

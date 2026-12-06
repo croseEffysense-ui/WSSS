@@ -14,7 +14,7 @@ import streamlit as st
 
 from converter.breakdown import type_icon
 from converter.normalizer import color_reads, color_tag
-from converter.formats import FIELD_LABELS, TABLE_FIELDS, entry_version, is_archived, keep_hidden_fields, profiles_from_doc
+from converter.formats import TABLE_FIELDS, entry_version, is_archived, keep_hidden_fields, profiles_from_doc
 from converter.sizes import DOC_SIZES, SIZE_SYSTEMS, chart_names, validate_charts
 
 from stockage.config import get_store, load_json, save_json
@@ -28,7 +28,7 @@ from stockage.fiches_config import (
 )
 from stockage.sources import DEFAULT_COLOR_LABELS, DOC_COLLECTIONS, DOC_FORMATS, DOC_MAPPING, DOC_RULES
 from stockage.tables_config import (
-    FORMAT_COLUMNS, clean_list, sort_section, text_df, validate_color_rows, validate_formats, validate_size_charts,
+    clean_list, sort_section, text_df, validate_color_rows, validate_size_charts,
     validate_templates,
 )
 
@@ -690,47 +690,10 @@ def _formats_tab() -> None:
     _, problems = profiles_from_doc(doc)
     for p in problems:
         st.warning(p)
-    _sort_button(DOC_FORMATS, doc, help="Trie les modèles de facture et les formats « fin de ligne » par nom de fournisseur.")
+    # Les formats « colonnes de fin de ligne » ne s'éditent plus ici : ceux déjà présents dans le fichier restent lus
+    # (et conservés à l'enregistrement des modèles), voir converter/analysis.py.
+    _sort_button(DOC_FORMATS, doc, help="Trie les modèles de facture par nom de fournisseur.")
     _templates_editor(doc)
-    st.divider()
-    st.markdown("**Formats « colonnes de fin de ligne »** (références de la forme AAA-BBB-1234)")
-    st.caption(
-        "**Colonne 1 → 5** = colonnes numériques à la fin d'une ligne article, "
-        "**de gauche à droite** comme sur la facture (laissez vide les cases inutilisées). "
-        "Le format est ensuite proposé dans la grille des modèles (une carte par format)."
-    )
-    rows = []
-    for f in (f for f in doc.get("formats", []) if not _is_template(f)):
-        cols = [FIELD_LABELS.get(c) for c in f.get("columns", [])]
-        row = {"name": f.get("name", "")}
-        row.update({c: (cols[i] if i < len(cols) else None) for i, c in enumerate(FORMAT_COLUMNS)})
-        row["notes"] = f.get("notes", "")
-        rows.append(row)
-    df = text_df(pd.DataFrame(rows, columns=["name", *FORMAT_COLUMNS, "notes"]))
-    options = list(FIELD_LABELS.values())
-    edited = st.data_editor(
-        df,
-        num_rows="dynamic",
-        width="stretch",
-        key=f"ed_formats_{_ver()}",
-        column_config=mark_columns({
-            "name": st.column_config.TextColumn("Fournisseur / format", required=True),
-            **{c: st.column_config.SelectboxColumn(
-                f"{i}ᵉ nombre en fin de ligne" if i > 1 else "1ᵉʳ nombre en fin de ligne", options=options,
-                help="Ce que représente ce nombre, en lisant la fin de la ligne article de gauche à droite.",
-            ) for i, c in enumerate(FORMAT_COLUMNS, start=1)},
-            "notes": st.column_config.TextColumn("Notes"),
-        }),
-    )
-    if st.button("💾 Enregistrer les formats", key="save_formats"):
-        formats, errors = validate_formats(edited)
-        templates = [f for f in doc.get("formats", []) if _is_template(f)]
-        names = {str(t.get("name", "")).lower() for t in templates}
-        errors += [f"« {f['name']} » existe déjà comme modèle par en-têtes" for f in formats if f["name"].lower() in names]
-        if errors:
-            _show_errors(errors)
-        elif _save(DOC_FORMATS, {**doc, "formats": keep_hidden_fields(doc.get("formats", []), [*formats, *templates])}, doc):
-            st.rerun(scope="fragment")
 
 
 @st.fragment  # _formats_tab se recharge par st.rerun(scope="fragment") : il doit tourner dans un fragment

@@ -60,9 +60,9 @@ Limite : les PDF scannés (images sans texte) demandent un OCR préalable.
 ## Formats de factures par fournisseur
 **Modèles par en-têtes** (recommandé) : pour chaque information (SKU / Référence, Description, Qté, PU HT (brut), PU Net, Total, Prix public TTC), on indique l'en-tête de colonne tel qu'il est écrit sur la facture, plus un *identifiant* facultatif. Dans Google Sheets, ils se trouvent dans l'onglet « Modèles de facture », colonnes « Identifiant » et « En-têtes », p. ex. `SKU / Référence = Numéro d'Article ; Qté = Quantité Totale ; PU Net = Prix Net`.
 
-**Colonnes de fin de ligne** : un format décrit les colonnes chiffrées de la fin d'une ligne article, **de gauche à droite** (jusqu'à 5 : Qté, PU HT (brut), PU Net, Total, Prix public TTC ; la Qté est obligatoire).
+**Colonnes de fin de ligne** (méthode historique) : un format décrit les colonnes chiffrées de la fin d'une ligne article, **de gauche à droite** (jusqu'à 5 : Qté, PU HT (brut), PU Net, Total, Prix public TTC ; la Qté est obligatoire). Ces formats ne s'éditent plus dans l'interface : ceux déjà présents dans `supplier_formats.json` (entrées `columns`) restent lus.
 
-**« 🚚 Fournisseurs »** (carte de l'accueil, ou bouton de la grille des modèles) : ajoutez une ligne par fournisseur (nom + *Colonne 1…5*), modifiez ou supprimez-en, puis **💾 Enregistrer**. Les formats enregistrés forment la grille des modèles (dans l'ordre de la config) et alimentent la détection automatique.
+**« 🚚 Fournisseurs »** (carte de l'accueil, ou bouton de la grille des modèles) : modèles par en-têtes, modifiez ou supprimez-en, puis **💾 Enregistrer**. Les modèles enregistrés forment la grille des modèles (dans l'ordre de la config) et alimentent la détection automatique.
 
 **Logo** : champ facultatif `logo` de chaque format (colonne « Logo » de l'onglet « Modèles de facture ») = nom du fichier dans `assets/logos/` (.png, .jpg, .webp). Vide ou absent : le fichier nommé d'après le fournisseur (`Santa Cruz (Shiner)` → `santa-cruz-shiner.jpg`), sinon une pastille avec ses initiales. Les logos sont recadrés automatiquement au même format.
 
